@@ -1,0 +1,1373 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex, nofollow">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Logo Piece – test build</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root { --type: 'Inter Tight', 'Helvetica Neue', Helvetica, Arial, sans-serif; }
+  html, body { margin: 0; height: 100%; background: #f7f6f2; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; touch-action: none; cursor: default; }
+  #top { position: fixed; left: 0; top: 0; pointer-events: none; } /* seam light, dust and the drawn cursor, over the 3D blocks */
+  .corner { position: fixed; top: 36px; font: 500 12px/1.6 var(--type); letter-spacing: 0.01em; color: #8a8984; pointer-events: none; }
+  /* big words: placeholder copy, set large in a clean sans (Eli will pick the real typeface) */
+  .words { position: fixed; left: 0; right: 0; text-align: center; font-family: var(--type); pointer-events: none;
+           transition: opacity .5s ease, transform .7s cubic-bezier(.2,.8,.2,1); }
+  #prompt { font-weight: 500; line-height: 1; letter-spacing: -0.035em; color: #111; }
+  #endnote { font-weight: 400; letter-spacing: 0; color: #8a8984; }
+  .words.hidden { opacity: 0; transform: translateY(10px); }
+  #demo { left: 38px; } /* inside the screen wall */
+  #keys { right: 38px; text-align: right; }
+  #vol { position: fixed; top: 112px; right: 38px; display: flex; align-items: center; gap: 8px; font: 500 12px/1.6 var(--type); color: #8a8984; }
+  #vol input { width: 90px; accent-color: #8a8984; cursor: pointer; }
+  #keys b { display: inline-block; min-width: 1.4em; padding: 0 3px; border: 1px solid #aaa; border-radius: 3px; font-weight: 500; text-align: center; margin-left: 6px; }
+  #debug { position: fixed; left: 38px; bottom: 36px; font: 12px/1.4 ui-monospace, Menlo, monospace; color: #888; white-space: pre; pointer-events: none; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<canvas id="top"></canvas>
+<div id="debug"></div>
+<div id="prompt" class="words">Click the logo</div>
+<div id="endnote" class="words hidden">[end: wall of sound, then opens into the website] · click to restart</div>
+<div id="demo" class="corner">For demo use only</div>
+<div id="keys" class="corner">
+  Light / dark look <b>T</b>
+</div>
+<label id="vol">Volume <input type="range" min="0" max="100" value="80" aria-label="Volume"></label>
+<script>
+// Test build of the opening screen, with no sound.
+// Follows Design/logo-piece-spec.md. The logo is the Antfood trapezoid with its black circle,
+// cut into 4 pieces along Eli's sketch.
+
+// ---- Tunable values (all sizes are relative to the logo, so any screen behaves the same) ----
+const CONFIG = {
+  logoRadiusOfScreen: 0.16,   // logo radius as a fraction of the smaller screen side
+  blackThresholdPx: 3,        // STRICT: within this of its slot, a piece turns fully black
+  closeThresholdPx: 35,       // GENEROUS: within this, a piece counts as close enough; all close = click together
+  thresholdRefDiameter: 400,  // both measured on a logo this many px wide, then scaled
+  minSlotDistInRadii: 2.0,    // minimum starting distance from its own slot ("a few inches")
+  minStartAngleDeg: 30,       // random start angle is at least this far from correct
+  maxOutsideOpacity: 0.75,    // opacity reached at the outline, approaching from outside
+  minOutsideOpacity: 0.18,    // ...and at the edge of the screen, so a piece out there is still easy to see (was 0, 2026-12-02)
+  insideStartOpacity: 0.85,   // opacity on entering the outline...
+  insideNearOpacity: 0.90,
+  boundaryFadeMs: 250,        // crossing the logo outline: opacity fades to the new level over about this long instead of jumping. 0 = jump    // ...rising to this when close but not exact; 100% only within the strict black threshold
+  look: 'light',              // 'light': white page, circle outline, black pieces. 'dark': black page, black circle, light pieces. Press T to switch.
+  circleOutlines: true,       // pieces' outline follows the curved edge. false: no line on the curved edge. Press C to switch.
+  pieceOutlines: false,       // outline on the scattered pieces. false: none (2026-12-01). The C key only matters when this is true
+  logoOutlineOpacity: 0.5,    // the center logo's outline (trapezoid + circle)
+  logoFillOpacity: 0.1,       // the center logo's interior, not the circle (the circle stays see-through). Was 0.2
+  logoInnerShadowOpacity: 0.15, // subtle shadow just inside the center logo's edges (and around the circle), like a recessed slot. 0 = off
+  logoInnerShadowBlurPx: 12,
+  logoInnerShadowDropPx: 3,   // how far down the light comes from
+  // Screen shake (screen px; the whole picture jolts and settles)
+  shakeExplodePx: 8,          // the initial explosion: slightly bigger
+  shakeExplodeMs: 400,
+  shakeClickInPx: 3,          // a piece clicking into its spot: slight
+  shakeClickInMs: 180,
+  // Vibration while a piece's music is playing (held, or clicked in); fades in and out with its layer
+  vibratePx: 1.5,             // how far it buzzes when its track is at its loudest, screen px. 0 = off
+  vibrateQuiet: 0.25,         // share of that left when its track is quiet (so it never stops completely while playing)
+  vibrateHitPx: 2.5,          // extra kick on a loud hit, screen px, fading over hitFadeMs
+  vibrateHz: 9,               // roughly how fast (was 14, then 10)
+  // Listening to the music: each track's loudness and its loud hits (drum hits, mostly)
+  levelAttackMs: 25,          // how fast the loudness reading rises...
+  levelReleaseMs: 180,        // ...and falls
+  hitRatio: 1.6,              // a hit = the track's loudness jumps to this many times what it was a moment ago (was 1.5; before that a different test, 1.8)...
+  hitLookbackMs: 120,         // ..."a moment ago" = within this long...
+  hitMinLevel: 0.25,          // ...and it's at least this loud compared with the track's loudest recent moments (0..1). Raise both for fewer hits
+  hitGapMs: 250,              // at most one hit per track this often (was 150, then 200)
+  hitFadeMs: 120,             // how fast the vibration kick from a hit dies away
+  ghostScale: 1.2,            // on the biggest hits, a ghost of the shape grows to this size (was 1.5, then 2.2, then 1.15 for every hit)...
+  ghostScaleSoft: 1.1,        // ...and on the softest hits that count, to this size
+  hitKickSoft: 0.4,           // the softest hits give this share of the full vibration kick (vibrateHitPx); the biggest give all of it
+  ghostOpacity: 0.45,         // ...starting this strong (was 0.3 as a flat gray copy; the glow is softer)...
+  ghostMs: 600,               // ...and fades out over this long
+  // Once all pieces lock in: the whole logo pulses in and out with the music (replaced the side-to-side sway, 2026-12-01)
+  pulseBig: 1.1,              // largest size (1 = normal)
+  pulseSmall: 0.9,            // smallest size
+  pulseAttackMs: 60,          // follows the music's loudness: grows this fast on a loud moment...
+  pulseReleaseMs: 350,        // ...and shrinks back this slowly. (Was a steady pulse at a set bpm, last 17)
+  pulseEaseInMs: 1500,        // grows gently from still to the full pulse
+  introGap3dPx: 9,           // the same cracks with the 3D blocks: wider, since the blocks' sides fill in part of the gap
+  introGapPx: 4,            // width of the cracks between pieces on the whole logo before it explodes (scaled with logo size). 0 = hairline seams
+  darkenCurve: 3,            // how the pieces darken as they near the logo: 0 = even (straight line), bigger = stays light longer, then darkens faster and faster near the logo
+  // Lifting a held piece (its shadow: see lightSlope etc. under Blocks)
+  liftUpMs: 120,              // how fast the shadow appears on pickup
+  liftDownMs: 200,            // how fast it fades when let go
+  cutWobble: 1,           // 1 = hand-drawn wobble like the sketch, 0 = straight cuts
+  explodeMs: 1000,            // each piece's flight, landing and settle (was 700, then 800)
+  explodeLandAt: 0.7,         // it lands this far through (0..1); before that it's in the air
+  explodeTurns: 1,            // whole extra turns each piece twirls on the way out (direction random). 0 = no twirl
+  explodeAirScale: 0.35,      // seen from above: it flies up toward you (this much bigger at the top, was 0.08), then falls back to its natural size
+  explodeLandSquash: 0.035,   // on landing it dips this much smaller and rings back: the heft of the landing (was 0.05, then 0.06)
+  shakeLandPx: 1, shakeLandMs: 120, /* was 2 / 140 */ // a tiny jolt as each piece lands. 0 = off
+  // 3D explosion (trying, 2026-12-02): real 3D blocks thrown by a physics engine; press B to compare with the flat flight
+  explode3D: true,
+  // 3D everywhere (2026-12-02): the pieces are blocks the whole time; the logo is a raised frame they sit in; a low wall runs round the screen
+  screenWall: false,          // the low wall round the screen the throw bounces off (off for now: looked bad)
+  frameInsetPx: 16,           // the screen wall starts this far in from the screen edge...
+  frameWidthPx: 10,           // ...is this wide...
+  frameHeight: 1.5,           // ...and this many block-thicknesses tall
+  logoStyle: 'pocket',        // 'pocket' = the logo is a depression in the ground the pieces sit down into; 'walls' = a raised frame round it
+  pocketDepth: 1,             // how deep the pocket is, in block-thicknesses (1 = the pieces sit flush with the ground)
+  logoWallPx: 5,              // thickness of the logo's frame (round the outside and round the circle)
+  logoWallHeight: 2,          // ...and its height, in block-thicknesses (taller than the blocks, so they sit down inside it)
+  overFrameMs: 50,            // a block moved over the frame rises onto its walls this quickly
+  camTilt: 0.3,               // the view is tipped this much off straight down (screen px per px of height; 0 = straight down), so blocks show a little of their near side
+  rimPx: 1.5,                 // a thin edge along each block's top: lit where the edge faces the light...
+  rimLitOpacity: 0.55, rimDarkOpacity: 0.35, // ...dark where it faces away
+  sideSolid: 0.6,             // faint blocks keep their sides this much more solid than their tops (0 = same as the top)
+  tilt3dDegPer1000: 8, tilt3dMaxDeg: 10, // a dragged block tips toward where it's going, this many degrees per 1000 px/s, up to this
+  dropGravity: 140,           // let go, a block falls (block-thicknesses/s²)...
+  dropBounce: 0.4,            // ...and bounces this much
+  ghost3D: true,              // ghosts are glassy 3D copies of the block (or the logo) that grow, rise and fade
+  ghost3dFill: 0.25, ghost3dLine: 1, ghost3dRise: 1.5, // their see-through top, their edges, and how high they rise (block-thicknesses)
+  throwStyle: 'low',          // which throw (L switches): 'low' = lower, skitters and bounces more; 'high' = the first one. Settings in THROWS below
+  phys3dUp: 4.0,              // how hard it's thrown upward, m/s (higher = flies higher and longer)
+  phys3dOut: 1.4,             // first guess at how hard it's thrown outward, m/s (it re-throws harder/softer to land in an allowed spot)
+  phys3dAimJitter: 0.35,      // how far off straight-out from the logo's center it may go (radians)
+  phys3dTumble: 9,            // how fast it tumbles end over end, radians/s
+  phys3dSpin: 5,              // how fast it spins flat, radians/s
+  phys3dFriction: 0.35,       // ground friction: lower = skitters farther
+  phys3dBounce: 0.3,          // ground bounciness: 0 = dead, 1 = superball
+  phys3dGroundStiffness: 1e6, // how soft the ground is under the blocks (lower = softer)
+  phys3dMaxMs: 4000,          // stop the throw by this long even if it hasn't settled
+  phys3dTries: 120,           // re-throws per piece until it lands right side up in an allowed spot (else: flat flight)
+  cam3dDist: 1.1,             // camera height above the page, in screen heights (lower = more perspective: bigger when flying up)
+  shadow3dOpacity: 0.2,       // the blocks' shadows on the ground while they fly
+  swap3dMs: 250,              // once they've all stopped, the 3D blocks fade into the flat pieces over this long
+  // the ground is a soft cushion: dots dip toward where a block presses, more for a harder hit, and spring back
+  dentPx: 5,                  // how far dots get pulled into a dent
+  dentReachPx: 46,            // how wide a dent is
+  dentHitBoost: 1.2,          // extra for the impact of a hit (per m/s, up to about 2x)
+  blockThick: 0.14,           // how thick the blocks are, as a share of the logo's radius ("a few inches"): 3D flight and the flat pieces' shadows
+  blockLight: [-0.6, -0.6, 1], // light from the top left, above
+  sunShare: 0.4,
+  bounceLight: 0.5,           // light bounced back up off the ground (fills in sides facing away; 0 = none)
+  wallLit: 0.95, wallDark: 0.62, // the pocket's walls, faked: this bright facing the light, this facing away (times the ground color)
+  pocketFootPx: 6, pocketFootOpacity: 0.22, // soft darkening on the pocket's floor along the foot of its walls: this wide, this dark at the wall
+  showGrid: false,            // the dot grid (off for now)              // how much of the light on the flat ground comes straight from the light (the rest is soft sky light). Faces turned toward the light come out brighter than faces turned away by this much; shadows on the light ground are about this dark too (keep shadow3d in the light look close to it)
+  // Shadows from that light (2026-12-02): every piece is a block blockThick thick, and casts its shadow down and to the right.
+  // The higher it is off the ground, the farther away, softer and fainter its shadow
+  lightSlope: 0.7,            // shadow length per unit of height (0.7 = light about 55° up; was 0.5. Lower light = walls facing it light up more)
+  liftHeight: 1,              // a picked-up block is held this many block-thicknesses off the ground ("a few inches")
+  flyHeight: 6,               // at the top of the throw, this many thicknesses up
+  restShadowOpacity: 0.16,    // shadow of a block lying on the ground (times the piece's opacity)
+  liftShadowOpacity: 0.24,    // held up
+  flyShadowOpacity: 0.12,     // at the top of the throw
+  shadowSoftPx: 2, shadowSoftPerPx: 0.35, // blur: this much on the ground, plus this much per px of height
+  snapMs: 150,                // all pieces in: the cracks stitch together quickly (was 1200, then 300, then 40)
+  // Click into place: while dragging, a piece clicks into its exact spot and stays there
+  clickInPx: 20,              // drag within this of its spot → clicks in
+  clickOutPx: 50,             // keep dragging past this → unclicks and follows the pointer again
+  clickMoveMs: 90,            // how fast it slides into its spot
+  // Weight: the piece lags behind the pointer and catches up gradually
+  dragLagMs: 0,               // off while testing slow cursor (was 400). bigger = heavier (roughly how long it takes to catch up). 0 = follows the pointer exactly
+  maxSpeedPx: 0,              // off while testing slow cursor (was 500). top speed of a dragged piece, px per second (scaled with logo size). 0 = no limit
+  // Slow cursor: from the explosion click until the logo is back together, the real cursor is hidden (pointer lock)
+  // and the page draws its own. It moves at normal speed, and slower while a piece is held.
+  dragSensitivity: 0,         // off (2026-12-01, was 0.2). 1 = normal mouse speed, 0.2 = 20%. 0 = off (normal dragging)
+  showDebug: false,            // small readout in the corner while testing
+
+  // ---- Polish (trying, 2026-12-02) ----
+  // Springs: overshoot a hair and settle. hz = how fast; damping below 1 overshoots (lower = more bounce)
+  explodeSpringHz: 1.5, explodeSpringDamping: 0.8, /* was 1.8 / 0.62: heavier, less bounce */ // pieces flying out at the explosion (explodeMs is how long each takes)
+  explodeStaggerMs: 110,      // pieces leave up to this long after each other, not all in the same instant. 0 = together
+  clickSpringHz: 6, clickSpringDamping: 0.45, // a piece clicking into its spot
+  clickCarry: 0.5,            // how much of its dragging speed it carries into the click (more = bigger overshoot)
+  stitchStaggerMs: 30,        // the cracks stitch shut piece by piece, this far apart. 0 = all at once
+  settlePop: 0.012,           // the finished logo's little settle when it lands: grows this much (1.2%) and rings out. 0 = off
+  settleSpringHz: 5, settleSpringDamping: 0.35,
+  shakeSettlePx: 5, shakeSettleMs: 300, // screen shake when the logo lands
+  // Carried weight: a held piece leans into the direction it's moving
+  tiltDegPer1000: 3,          // degrees of lean per 1000 px/s of sideways speed...
+  tiltMaxDeg: 5,              // ...up to this. 0 = off
+  tiltSmoothMs: 70, tiltSpringHz: 3, tiltSpringDamping: 0.4, // wobbles back upright when it stops
+  // Shadows: faint contact shadow under pieces lying on the page (the finished logo's; pieces use the top-left light under Blocks)
+  contactShadowOpacity: 0.16, contactShadowBlurPx: 4, contactShadowDropPx: 1.5,
+  // Dot grid in the background: super subtle; dots part around a dragged piece and spring back
+  dotGridPx: 24,              // spacing. 0 = no grid
+  dotRadiusPx: 1.15, dotOpacity: 0.2, dotLitOpacity: 0.16, // was 0.9 / 0.08 / 0.12, then 1 / 0.14: more visible again for the cushion (2026-12-02) // pushed dots get a touch darker
+  dotHoverPushPx: 4, dotHoverReachPx: 70, // the mouse alone (not holding anything) parts the dots this much, within this many px
+  dotPushPx: 7,               // how far dots get pushed by a held piece...
+  dotReach: 1.6,              // ...within this many piece-sizes of it
+  dotHitBoost: 0.6,           // a little extra push on its track's hits
+  dotSpringHz: 4, dotSpringDamping: 0.35,
+  // Ghosts as light (replacing flat gray copies)
+  downbeatStrength: 1,        // how big the bass's downbeat ghosts are, 0 (softest) to 1 (biggest)
+  ghostFlatOpacity: 0.3,      // while a piece is being dragged its ghosts are the earlier flat gray copies, starting this dark; once locked in they turn to light
+  ghostBlurPx: 14,            // softness, growing as it fades
+  ghostSplitPx: 3,            // color split: a pink and a blue tint this far either side. 0 = no split
+  // Light running along the seams when the logo stitches together
+  seamFlashMs: 260,           // when the logo stitches: a quick flash of light along all the cracks at once, fading over this long. 0 = off
+  seamFlashOpacity: 0.85, seamFlashWidthPx: 2, seamFlashBlurPx: 6,
+  stitchHopT: 0.35, stitchHopMs: 140, // ...and the blocks hop this high (block-thicknesses) and land, twice, getting smaller
+  seamLightSpeed: 0,          // (was 3.2: light running out from the center along the seams; Eli didn't want the white lines) in        // in logo units per second (the logo is 2 units tall), so about 0.4 s to reach the edges. 0 = off
+  seamLightTrail: 0.5,        // length of the glowing tail, same units
+  seamLightOpacity: 0.9,
+  // Fragments: shards on the explosion, fine dust off the edges when the logo settles
+  fragExplodeCount: 0, fragExplodeSpeed: 800, // off (2026-12-02, looked bad; replaced by the shockwave). Speed in px/s on a 300 px logo
+  // Shockwave at the explosion: a ring expands from the logo and pushes the dots outward as it passes
+  impactMs: 900,              // a piece striking the ground sends ripples out, like water: they start as the shape where it touches the ground and spread over this long...
+  impactMinSpeed: 0.6,        // ...for hits at least this hard (m/s)
+  impactMinPx: 22, impactMaxPx: 70, impactFullSpeed: 3, // ...this far out (farther for harder hits, full distance at this speed)
+  impactOpacity: 0.3, impactWidthPx: 1.4, impactRings: 3, impactRingGapMs: 110,
+  rippleSquishT: 0.25,        // ...starting from where the piece meets the ground: the ground gives this much (block-thicknesses, more on hard hits), and the ripple starts from that contact shape
+  rippleSmooth: 14,           // ...losing the outline's corners as they go: smoothing passes by the time they fade (more = rounder sooner)
+  rippleWobblePx: 7,          // ...and wobbling out of shape, up to this much
+  shockMs: 900,               // how long each ring takes to cross the screen and fade
+  shockRings: 4,              // several rings going out one after another (was 1)
+  shockRingGapMs: 130,        // time between rings
+  shockRingFalloff: 0.7,      // each ring is this much as strong as the one before
+  shockOpacity: 0.3,          // the ring's starting strength. 0 = no ring (the dots still move)
+  shockWidthPx: 2.5,          // ring line thickness at the start (thins as it goes)
+  shockPushPx: 10,            // how far the dots get pushed as it passes. 0 = they don't move
+  shockBandPx: 40,            // how wide the push is around the ring
+  fragSettleCount: 22, fragSettleSpeed: 220,
+  fragDragMs: 220,            // how quickly they slow down
+};
+
+// ---- Logo: the Antfood trapezoid with the black circle, cut along Eli's sketch ----
+// Coordinates are traced from Eli's sketch (1242×1234 px image), then converted to logo units:
+// origin at the trapezoid's center, 1 unit = half the trapezoid's height (so it spans y -1..1).
+const SK = { ox: 663.5, oy: 643.5, unit: 386.5 };
+const u = (x, y) => ({ x: (x - SK.ox) / SK.unit, y: (y - SK.oy) / SK.unit });
+const TRAP = [u(465, 257), u(862, 257), u(1050, 1030), u(277, 1030)]; // TL, TR, BR, BL
+const CIRCLE = { c: u(662, 680), r: 174 / SK.unit };
+// Cut endpoints (where the drawn lines meet each other or the trapezoid edge)
+const P = {
+  top: u(661.7, 257),    // vertical cut meets the top edge
+  K: u(635.7, 657.2),    // cut from the right meets the vertical cut
+  J: u(630, 745),        // three-way junction
+  right: u(928.1, 528.6),// cut from the right meets the right edge
+  left: u(298.6, 941.6), // lower-left cut meets the left edge
+  bottom: u(925.1, 1030),// lower-right cut meets the bottom edge
+};
+
+// Hand-drawn wobble: small, smooth sideways drift along each cut, zero at the ends so cuts still meet.
+// CONFIG.cutWobble = 0 gives perfectly straight cuts.
+function rng(seed) { return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+function cut(a, b, seed) {
+  const rand = rng(seed), len = Math.hypot(b.x - a.x, b.y - a.y);
+  const n = Math.max(2, Math.round(len * SK.unit / 6)); // a point every ~6 sketch px
+  const nx = -(b.y - a.y) / len, ny = (b.x - a.x) / len;
+  const waves = [[1, 4.0], [2.3, 1.8], [5.1, 0.9], [11.7, 0.5]].map(([f, amp]) => ({ f, amp, ph: rand() * 6.283 }));
+  const pts = [];
+  for (let i = 0; i <= n; i++) {
+    const t = i / n;
+    let off = waves.reduce((s, w) => s + w.amp * Math.sin(w.f * len * 2 * Math.PI * t + w.ph), 0);
+    off += (rand() - 0.5) * 0.8;                          // fine grain
+    off *= Math.sin(Math.PI * t) * CONFIG.cutWobble / SK.unit; // sketch px -> logo units, pinned at ends
+    pts.push({ x: a.x + (b.x - a.x) * t + nx * off, y: a.y + (b.y - a.y) * t + ny * off });
+  }
+  return pts;
+}
+const rev = a => [...a].reverse();
+function join(...segs) {
+  const out = [];
+  for (const s of segs) for (const q of s) { const l = out[out.length - 1]; if (!l || Math.hypot(l.x - q.x, l.y - q.y) > 1e-9) out.push(q); }
+  const f = out[0], l = out[out.length - 1]; if (Math.hypot(f.x - l.x, f.y - l.y) < 1e-9) out.pop();
+  return out;
+}
+let CUTS = []; // the cut lines, kept for drawing the gaps on the whole logo
+// clips for one piece: everything but a band along each cut. size 1 = full gap, 0 = no gap
+function makeGapClips(p, size) {
+  if (!(CONFIG.introGapPx > 0) || size <= 0) return [];
+  return CUTS.map(c => {
+    const band = cutBand(c, scaled(CONFIG.introGapPx) / 2 * size), clip = new Path2D();
+    clip.rect(-1e4, -1e4, 2e4, 2e4);
+    band.forEach((q, i) => i ? clip.lineTo((q.x - p.slot.x) * R, (q.y - p.slot.y) * R) : clip.moveTo((q.x - p.slot.x) * R, (q.y - p.slot.y) * R));
+    clip.closePath(); return clip;
+  });
+}
+function easeInOut(t) { return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; }
+// a cut line thickened into a band hw wide on each side (logo units), stretched a little past both ends
+function cutBand(pts, hw) {
+  const n = pts.length, L = [], Rt = [];
+  for (let i = 0; i < n; i++) {
+    const a = pts[Math.max(i - 1, 0)], b = pts[Math.min(i + 1, n - 1)];
+    const len = Math.hypot(b.x - a.x, b.y - a.y), tx = (b.x - a.x) / len, ty = (b.y - a.y) / len;
+    const ext = i === 0 ? -2 * hw : i === n - 1 ? 2 * hw : 0;
+    const x = pts[i].x + tx * ext, y = pts[i].y + ty * ext;
+    L.push({ x: x - ty * hw, y: y + tx * hw }); Rt.push({ x: x + ty * hw, y: y - tx * hw });
+  }
+  return [...L, ...Rt.reverse()];
+}
+function makePieces() {
+  const [TL, TR, BR, BL] = TRAP;
+  const cA1 = cut(P.top, P.K, 11), cA2 = cut(P.K, P.J, 12), cB = cut(P.K, P.right, 13),
+        cC = cut(P.J, P.left, 14), cD = cut(P.J, P.bottom, 15);
+  CUTS = [cA1, cA2, cB, cC, cD];
+  return [
+    join(cA1, cA2, cC, [P.left, TL, P.top]),            // 1 top-left
+    join([P.top, TR, P.right], rev(cB), rev(cA1)),      // 2 top-right
+    join(cB, [P.right, BR, P.bottom], rev(cD), rev(cA2)), // 3 lower-right
+    join(cD, [P.bottom, BL, P.left], rev(cC)),          // 4 bottom
+  ];
+}
+// A piece's true shape: its polygon with the circle taken out, as one outline that follows the curve
+// (like a puzzle block that wraps around the circle). Returns points and arcs, in logo units.
+function shapeOutline(poly) {
+  const c = CIRCLE.c, r = CIRCLE.r, inside = q => Math.hypot(q.x - c.x, q.y - c.y) < r;
+  const s = poly.findIndex(q => !inside(q)), pts = [...poly.slice(s), ...poly.slice(0, s)], n = pts.length;
+  const hit = (a, b) => { // where segment a→b crosses the circle
+    const dx = b.x - a.x, dy = b.y - a.y, fx = a.x - c.x, fy = a.y - c.y;
+    const A = dx * dx + dy * dy, B = 2 * (fx * dx + fy * dy), Cc = fx * fx + fy * fy - r * r, D = Math.sqrt(Math.max(B * B - 4 * A * Cc, 0));
+    let t = (-B - D) / (2 * A); if (t < 0 || t > 1) t = (-B + D) / (2 * A);
+    return { x: a.x + dx * t, y: a.y + dy * t };
+  };
+  const out = []; let entry = null;
+  for (let i = 0; i < n; i++) {
+    const a = pts[i], b = pts[(i + 1) % n], ai = inside(a), bi = inside(b);
+    if (!ai) out.push({ x: a.x, y: a.y });
+    if (!ai && bi) { entry = hit(a, b); out.push(entry); }
+    if (ai && !bi && entry) {
+      const exit = hit(a, b), a1 = Math.atan2(entry.y - c.y, entry.x - c.x), a2 = Math.atan2(exit.y - c.y, exit.x - c.x);
+      const sweep = ((a2 - a1) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI), mid = a1 + sweep / 2;
+      const ccw = !inPoly(poly, c.x + 0.97 * r * Math.cos(mid), c.y + 0.97 * r * Math.sin(mid)); // go the way that hugs this piece
+      out.push({ arc: true, a1, a2, ccw }, exit); entry = null;
+    }
+  }
+  return out;
+}
+function centroid(poly) {
+  let a = 0, cx = 0, cy = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const p = poly[i], q = poly[(i + 1) % poly.length], f = p.x * q.y - q.x * p.y;
+    a += f; cx += (p.x + q.x) * f; cy += (p.y + q.y) * f;
+  }
+  a /= 2; return { x: cx / (6 * a), y: cy / (6 * a) };
+}
+function inPoly(poly, x, y) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[i], b = poly[j];
+    if ((a.y > y) !== (b.y > y) && x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x) inside = !inside;
+  }
+  return inside;
+}
+function outlineContains(lx, ly) { return inPoly(TRAP, lx, ly); } // in logo units
+function outlineDistance(lx, ly) { // logo units, >0 outside
+  let d = Infinity;
+  for (let i = 0; i < TRAP.length; i++) {
+    const a = TRAP[i], b = TRAP[(i + 1) % TRAP.length], dx = b.x - a.x, dy = b.y - a.y;
+    const t = Math.min(Math.max(((lx - a.x) * dx + (ly - a.y) * dy) / (dx * dx + dy * dy), 0), 1);
+    d = Math.min(d, Math.hypot(lx - a.x - t * dx, ly - a.y - t * dy));
+  }
+  return outlineContains(lx, ly) ? -d : d;
+}
+function outlineAlongRay(ux, uy) { // distance from logo center to the outline along a direction
+  let best = Infinity;
+  for (let i = 0; i < TRAP.length; i++) {
+    const a = TRAP[i], b = TRAP[(i + 1) % TRAP.length], ex = b.x - a.x, ey = b.y - a.y;
+    const den = ux * ey - uy * ex; if (Math.abs(den) < 1e-12) continue;
+    const t = (a.x * ey - a.y * ex) / den, s = (a.x * uy - a.y * ux) / den;
+    if (t > 0 && s >= 0 && s <= 1) best = Math.min(best, t);
+  }
+  return best;
+}
+
+// ---- Sound (FMOD HTML5 engine, banks from the LogoPiecesAudio FMOD Studio project) ----
+// After changing sounds in FMOD Studio: File → Build, then refresh this page.
+const AUDIO = {
+  bankDir: 'LogoPiecesAudio/Build/Desktop/',
+  banks: ['Master.bank', 'Master.strings.bank'],
+  events: {
+    explode: 'event:/explosion', // the explosion click
+    pickUp: 'event:/PickUp_1', // plays when any piece is grabbed
+    clickIn: 'event:/ReleaseInLogo', // a piece clicks into its spot
+    clickOut: null,            // a piece unclicks from its spot (path to come from Eli)
+    drop: 'event:/drop pop',   // a piece is let go outside its spot
+    stitch: null,              // the last piece goes in and the cracks stitch together (path to come from Eli)
+    layer5: null,              // the fifth layer: comes in on the next measure after the logo is complete (path to come from Eli)
+    layer1: 'event:/top left',        // top-left piece's loop (piece 1)
+    layer2: 'event:/top right',       // top-right piece's loop (piece 2)
+    layer3: 'event:/BottomRightLoop', // lower-right piece's loop (piece 3)
+    layer4: 'event:/BottomLeftLoop',  // bottom piece's loop (piece 4)
+  },
+  layers: { 0: 'layer1', 1: 'layer2', 2: 'layer3', 3: 'layer4' },
+  // All four loops start together, silent, at the explosion, so they stay in sync. Grabbing a piece fades its layer in;
+  // letting go outside its spot fades it out. A clicked-in piece's layer keeps playing.
+  layerFadeInMs: 100,
+  bpm: 136, beatsPerMeasure: 4, // the loops' tempo and meter, for starting the fifth layer on the next measure
+  layer5Id: 4,             // the fifth layer's slot alongside the four piece loops
+  layerFadeOutMs: 300,     // piece index → its looping layer. Plays while held; keeps playing if it's clicked in when let go
+  downbeatLayer: 2,  // the bass loop (BottomRightLoop, lower-right piece): a ghost on the 1 of every measure, whatever the audio level. null = off
+  bufferSize: 512, // samples per block (2 blocks). 512 ≈ 21 ms delay, 1024 ≈ 43 ms, 2048 ≈ 85 ms
+  status: 'loading…', system: null, desc: {},
+};
+async function initAudio() {
+  try {
+    const createFMOD = (await import('./fmod/fmodstudio.js')).default;
+    const FMOD = await createFMOD({ INITIAL_MEMORY: 64 * 1024 * 1024, window }); // FMOD unlocks audio on the first click
+    const sys = FMOD.Studio_System_Create(), core = sys.getCoreSystem();
+    core.setDSPBufferSize(AUDIO.bufferSize, 2); // smaller = less delay, but too small can crackle
+    core.setSoftwareFormat(48000, FMOD.SPEAKERMODE_STEREO, 0);
+    sys.initialize(1024, FMOD.STUDIO_INIT_NORMAL, FMOD.INIT_NORMAL, null);
+    document.addEventListener('visibilitychange', () => document.hidden ? core.mixerSuspend() : core.mixerResume());
+    for (const b of AUDIO.banks) { // no-store: always get the latest build
+      const data = await fetch(AUDIO.bankDir + b, { cache: 'no-store' }).then(r => { if (!r.ok) throw new Error(b + ' not found'); return r.arrayBuffer(); });
+      sys.loadBankMemory(data, data.byteLength, FMOD.STUDIO_LOAD_MEMORY, FMOD.STUDIO_LOAD_BANK_NORMAL);
+    }
+    for (const [key, path] of Object.entries(AUDIO.events)) {
+      if (!path) continue; // no sound made yet
+      try { AUDIO.desc[key] = sys.getEvent(path); AUDIO.desc[key].loadSampleData(); }
+      catch (e) { console.warn('FMOD: event not found: ' + path); }
+    }
+    setInterval(() => sys.update(), 20);
+    AUDIO.system = sys; AUDIO.FMOD = FMOD;
+    try { AUDIO.master = sys.getBus('bus:/'); } catch (e) { console.warn('FMOD: no master bus', e); }
+    setVolume(AUDIO.volume);
+    const missing = Object.keys(AUDIO.events).filter(k => AUDIO.events[k] && !AUDIO.desc[k]);
+    AUDIO.status = missing.length ? 'loaded, missing: ' + missing.map(k => AUDIO.events[k]).join(', ') : 'ready';
+  } catch (e) { AUDIO.status = 'error: ' + (e.message || e); console.error(e); }
+}
+// the volume slider (top right): the whole mix, through FMOD's master bus; remembered on this browser
+AUDIO.volume = 0.8;
+try { const v = parseFloat(localStorage.getItem('logoPieceVolume')); if (v >= 0 && v <= 1) AUDIO.volume = v; } catch (e) {}
+function setVolume(v) {
+  AUDIO.volume = v;
+  try { AUDIO.master?.setVolume(v * v); } catch (e) {} // squared: the slider feels even from quiet to loud
+  try { localStorage.setItem('logoPieceVolume', String(v)); } catch (e) {}
+}
+{ const el = document.querySelector('#vol input'); el.value = Math.round(AUDIO.volume * 100);
+  el.addEventListener('input', () => setVolume(el.value / 100));
+  el.addEventListener('keydown', e => e.stopPropagation()); } // its arrow keys don't reach the game's keys
+const layerInst = {}; // piece index → its loop (all running together, silent until wanted)
+const layerVol = {}, layerWant = {};
+function layersStartAll() { // at the explosion: start every loop at zero volume in the same instant
+  if (!AUDIO.system || Object.keys(layerInst).length) return;
+  for (const [id, key] of Object.entries(AUDIO.layers)) {
+    const d = AUDIO.desc[key]; if (!d) continue;
+    const inst = d.createInstance(); inst.setVolume(0); inst.start();
+    layerInst[id] = inst; layerVol[id] = 0; layerWant[id] = 0;
+  }
+  AUDIO.system.update();
+}
+function layersStopAll() {
+  layer5At = null; layer5Start = null;
+  for (const id of Object.keys(layerInst)) { layerInst[id].stop(AUDIO.FMOD.STUDIO_STOP_IMMEDIATE); layerInst[id].release(); delete layerInst[id]; delete meter[id]; }
+}
+function layerStart(p) { layersStartAll(); layerWant[p.id] = 1; } // fade its layer in
+function layerStop(p) { layerWant[p.id] = 0; }                    // fade its layer out
+function layersUpdate(dt) { // called every frame: move each layer's volume toward where it should be
+  for (const id of Object.keys(layerInst)) {
+    const want = layerWant[id], v = layerVol[id];
+    if (v === want) continue;
+    const step = dt / (want > v ? AUDIO.layerFadeInMs : AUDIO.layerFadeOutMs);
+    layerVol[id] = want > v ? Math.min(v + step, want) : Math.max(v - step, want);
+    layerInst[id].setVolume(layerVol[id]);
+  }
+}
+// ---- The ending: all pieces in → the four loops go silent, then the fifth layer comes in on the next measure ----
+// The four loops keep running silently, so their timeline still marks where the measures fall.
+let layer5At = null; // when (performance.now time) the fifth layer should start
+let layer5Start = null; // when it actually started (the finished logo only pulses from then on)
+function musicEnd(now) {
+  for (const id of Object.keys(layerInst)) { layerWant[id] = 0; layerVol[id] = 0; layerInst[id].setVolume(0); } // stop right away
+  const measure = AUDIO.beatsPerMeasure * 60000 / AUDIO.bpm;
+  let pos = null; // where the loops are, in ms
+  const first = layerInst[0] || Object.values(layerInst)[0];
+  if (first) { try { const v = first.getTimelinePosition(); if (typeof v === 'number' && v > 0) pos = v; } catch (e) {} }
+  if (pos === null) { layer5At = now; return; } // no music running: nothing to line up with
+  let wait = Math.ceil(pos / measure) * measure - pos;
+  if (wait < 60) wait += measure; // too close to catch: the one after
+  layer5At = now + wait;
+}
+function layer5Update(now) {
+  if (layer5At === null || now < layer5At) return;
+  layer5At = null;
+  const d = AUDIO.desc.layer5; if (!d) return; // not made yet
+  const inst = d.createInstance(); inst.setVolume(1); inst.start(); AUDIO.system.update();
+  const id = AUDIO.layer5Id; layerInst[id] = inst; layerVol[id] = 1; layerWant[id] = 1; // the pulse and ghosts follow it
+  layer5Start = now;
+}
+// ---- Listening to the music: FMOD reports each loop's level as it plays ----
+// meter[id].env: its loudness right now, 0..1 (relative to its own loud parts). meter[id].hit: 1 on a sudden loud hit, fading quickly.
+const meter = {};
+function metersUpdate(dt, now) {
+  for (const [id, inst] of Object.entries(layerInst)) {
+    let m = meter[id];
+    if (!m) {
+      try {
+        const cg = inst.getChannelGroup(); if (!cg) continue;
+        const dsp = cg.getDSP(AUDIO.FMOD.CHANNELCONTROL_DSP_HEAD); dsp.setMeteringEnabled(true, false);
+        m = meter[id] = { dsp, env: 0, max: 0.02, hit: 0, lastHit: 0, hist: [] };
+      } catch (e) { continue; }
+    }
+    let rms = 0, peak = 0;
+    try {
+      const info = m.dsp.getMeteringInfo(null, null)?.inputInfo; // the track itself, before its volume
+      for (let c = 0; c < (info?.numchannels || 0); c++) { rms = Math.max(rms, info.rmslevel[c]); peak = Math.max(peak, info.peaklevel[c]); }
+    } catch (e) {}
+    const k = t => 1 - Math.exp(-dt / t);
+    m.max = Math.max(m.max * Math.exp(-dt / 8000), rms, 0.02);          // its recent loudest, slowly forgetting
+    const level = Math.min(rms / m.max, 1);
+    m.env += (level - m.env) * k(level > m.env ? CONFIG.levelAttackMs : CONFIG.levelReleaseMs);
+    // a hit: the track's loudness jumps well above where it was a moment ago, and is loud for this track
+    m.hist = (m.hist || []).filter(h => now - h.t <= CONFIG.hitLookbackMs);
+    const before = m.hist.length ? Math.min(...m.hist.map(h => h.rms)) : rms;
+    m.hist.push({ t: now, rms });
+    if (rms > before * CONFIG.hitRatio && rms > m.max * CONFIG.hitMinLevel && now - m.lastHit > CONFIG.hitGapMs) {
+      // how big the hit is: 0 = just loud enough to count, 1 = as loud as this track's loudest recent moments
+      const strength = Math.min(Math.max((rms / m.max - CONFIG.hitMinLevel) / (1 - CONFIG.hitMinLevel), 0), 1);
+      m.hit = Math.max(m.hit, CONFIG.hitKickSoft + (1 - CONFIG.hitKickSoft) * strength); m.lastHit = now; onHit(+id, now, strength);
+    }
+    m.hit *= Math.exp(-dt / CONFIG.hitFadeMs);
+  }
+}
+// the bass piece also ghosts on the 1 of every measure, read from where its loop is (not from its loudness)
+const downbeat = { measure: null };
+function downbeatUpdate(now) {
+  const id = AUDIO.downbeatLayer, inst = id === null || id === undefined ? null : layerInst[id];
+  if (!inst) { downbeat.measure = null; return; }
+  let pos; try { pos = inst.getTimelinePosition(); } catch (e) { return; }
+  if (typeof pos !== 'number' || pos <= 0) return;
+  const len = AUDIO.beatsPerMeasure * 60000 / AUDIO.bpm, m = Math.floor(pos / len);
+  if (downbeat.measure !== null && m !== downbeat.measure && pos - m * len < 150) { // just crossed onto a 1 (not caught late)
+    const mt = meter[id]; if (mt) { mt.hit = 1; mt.lastHit = now; } // full vibration kick; the loudness test skips this hit
+    onHit(id, now, CONFIG.downbeatStrength);
+  }
+  downbeat.measure = m;
+}
+// ghosts: a copy of a shape that grows and fades on a loud hit
+const ghosts = [];
+function onHit(id, now, strength = 1) {
+  if (phase === 'play') {
+    const p = pieces.find(q => q.id === id);
+    if (p && p.vib > 0.5) ghosts.push({ piece: p, start: now, strength, pos: { ...p.pos }, angle: p.angle, light: p.clicked }); // light once locked in; flat gray while dragged // stays where the hit happened
+  } else if (phase === 'done' && (layerVol[id] || 0) > 0.5) {
+    if (!ghosts.some(g => !g.piece && now - g.start < CONFIG.hitGapMs)) ghosts.push({ piece: null, start: now, strength, light: true }); // the whole logo
+  }
+}
+// ghosts as light: a soft, blurred glow of the shape with a slight color split (one tint each side), growing and fading
+function drawGhosts(now, look, logoScale) {
+  for (let i = ghosts.length - 1; i >= 0; i--) {
+    const g = ghosts[i], t = (now - g.start) / CONFIG.ghostMs;
+    if (t >= 1 || t < 0 || (g.piece ? phase !== 'play' : phase !== 'done')) { ghosts.splice(i, 1); continue; }
+    const size = CONFIG.ghostScaleSoft + (CONFIG.ghostScale - CONFIG.ghostScaleSoft) * g.strength; // bigger hit = bigger ghost
+    const grow = 1 + (size - 1) * ease(t), a = CONFIG.ghostOpacity * (1 - t);
+    if (!g.light) { // flat gray copy (the earlier look), for pieces that aren't locked in
+      if (use3D() && CONFIG.ghost3D) continue; // the 3D copy stands in for it
+      ctx.save(); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.fillStyle = `rgba(${look.ink},${CONFIG.ghostFlatOpacity * (1 - t)})`;
+      const s = toScreen(g.pos); ctx.translate(s.x, s.y); ctx.rotate(g.angle); ctx.scale(grow, grow); ctx.fill(g.piece.shape);
+      ctx.restore(); continue;
+    }
+    const blur = CONFIG.ghostBlurPx * (0.4 + 0.6 * t), split = CONFIG.ghostSplitPx * (0.3 + t);
+    const passes = CONFIG.ghostSplitPx > 0 ? [[-split, look.ghostA, 0.8], [split, look.ghostB, 0.8], [0, look.ink, 0.6]] : [[0, look.ink, 1]];
+    ctx.save(); ctx.globalCompositeOperation = look.ghostBlend; ctx.fillStyle = '#000';
+    for (const [dx, col, k] of passes) { // drawn off-screen; only the blurred shadow lands in place
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.shadowColor = `rgba(${col},${a * k})`; ctx.shadowBlur = blur * dpr; ctx.shadowOffsetX = (OFF + dx) * dpr; ctx.shadowOffsetY = 0;
+      if (g.piece) { const s = toScreen(g.pos); ctx.translate(s.x - OFF, s.y); ctx.rotate(g.angle); ctx.scale(grow, grow); ctx.fill(g.piece.shape); }
+      else { const kk = grow * logoScale; ctx.translate(C.x - OFF, C.y); ctx.scale(kk, kk); ctx.translate(-C.x, -C.y); ctx.fill(logoPath, 'evenodd'); }
+    }
+    ctx.restore();
+  }
+}
+function playOneShot(key) {
+  const d = AUDIO.desc[key]; if (!d) return;
+  const inst = d.createInstance(); inst.start(); inst.release(); // release: FMOD cleans up when it finishes
+  AUDIO.system.update(); // send it to FMOD now instead of waiting for the next 20 ms tick
+}
+initAudio();
+
+// ---- State ----
+const canvas = document.getElementById('c'), ctxMain = canvas.getContext('2d');
+const topCanvas = document.getElementById('top'), ctxTop = topCanvas.getContext('2d');
+let ctx = ctxMain; // drawing goes here; switched to ctxTop for things that sit over the 3D blocks
+const use3D = () => !!window.Scene3D?.ok;
+const debugEl = document.getElementById('debug'), promptEl = document.getElementById('prompt'), endEl = document.getElementById('endnote'), keysEl = document.getElementById('keys');
+let W, H, dpr, R, C, logoPath, logoOutside; // screen size, logo radius px, logo center, whole-logo shape
+let phase = 'intro'; // intro | exploding | play | snapping | done
+let phaseStart = 0;
+let drag = null;
+let lastNow = 0;
+let flight3d = false; // the explosion is playing in 3D
+
+const pieces = makePieces().map((poly, i) => {
+  const c = centroid(poly);
+  return {
+    id: i,
+    local: poly.map(p => ({ x: p.x - c.x, y: p.y - c.y })), // shape around its own center, logo units
+    hole: { x: CIRCLE.c.x - c.x, y: CIRCLE.c.y - c.y },      // circle cut out of the piece, relative to its center
+    outline: shapeOutline(poly).map(q => q.arc ? q : { x: q.x - c.x, y: q.y - c.y }), // true shape, relative to its center
+    slot: c,                 // correct center, logo units relative to logo center
+    pos: { x: c.x, y: c.y }, // current center, logo units relative to logo center
+    angle: 0, startAngle: 0, startDist: 1,
+    placed: false, path: null, bound: 0,
+    clicked: false, armed: true, goal: null, // click into place; goal = where the pointer is pulling it
+  };
+});
+pieces.forEach(p => p.bound = Math.max(...p.local.map(q => Math.hypot(q.x, q.y))));
+
+function scaled(px) { return px * (2 * R / CONFIG.thresholdRefDiameter) / R; } // ref px -> logo units
+function blackThreshold() { return scaled(CONFIG.blackThresholdPx); }
+function closeThreshold() { return scaled(CONFIG.closeThresholdPx); }
+function distToSlot(p) { return Math.hypot(p.pos.x - p.slot.x, p.pos.y - p.slot.y); }
+function toScreen(pt) { return { x: C.x + pt.x * R, y: C.y + pt.y * R }; }
+function toLogo(x, y) { return { x: (x - C.x) / R, y: (y - C.y) / R }; }
+
+function resize() {
+  dpr = window.devicePixelRatio || 1;
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = W * dpr; canvas.height = H * dpr; topCanvas.width = W * dpr; topCanvas.height = H * dpr;
+  R = Math.min(W, H) * CONFIG.logoRadiusOfScreen;
+  C = { x: W / 2, y: H / 2 };
+  // the complete logo as one shape (no fracture lines), used before the explosion and once it clicks together
+  logoPath = new Path2D();
+  TRAP.forEach((q, i) => i ? logoPath.lineTo(C.x + q.x * R, C.y + q.y * R) : logoPath.moveTo(C.x + q.x * R, C.y + q.y * R));
+  logoPath.closePath();
+  logoPath.moveTo(C.x + (CIRCLE.c.x + CIRCLE.r) * R, C.y + CIRCLE.c.y * R);
+  logoPath.arc(C.x + CIRCLE.c.x * R, C.y + CIRCLE.c.y * R, CIRCLE.r * R, 0, Math.PI * 2);
+  logoOutside = new Path2D(); logoOutside.rect(-W, -H, W * 3, H * 3); logoOutside.addPath(logoPath); // everything but the logo (for inner shadows and bevels)
+  buildGrid();
+  // the big words sit just under the logo
+  const fs = Math.round(Math.max(30, Math.min(R * 0.36, 76)));
+  promptEl.style.fontSize = fs + 'px'; promptEl.style.top = (C.y + R * 1.2 + 8) + 'px';
+  endEl.style.fontSize = Math.round(Math.max(14, fs * 0.36)) + 'px'; endEl.style.top = (C.y + R * 1.25 + 8) + 'px';
+  pieces.forEach(p => {
+    p.path = new Path2D();
+    p.local.forEach((q, i) => i ? p.path.lineTo(q.x * R, q.y * R) : p.path.moveTo(q.x * R, q.y * R));
+    p.path.closePath();
+    p.holePath = new Path2D();
+    p.holePath.arc(p.hole.x * R, p.hole.y * R, CIRCLE.r * R, 0, Math.PI * 2);
+    p.shape = new Path2D(); // true shape: fill, hit-test and outline
+    p.outline.forEach((q, i) => q.arc ? p.shape.arc(p.hole.x * R, p.hole.y * R, CIRCLE.r * R, q.a1, q.a2, q.ccw)
+      : i ? p.shape.lineTo(q.x * R, q.y * R) : p.shape.moveTo(q.x * R, q.y * R));
+    p.shape.closePath();
+    p.outsideShape = new Path2D(); p.outsideShape.rect(-1e4, -1e4, 2e4, 2e4); p.outsideShape.addPath(p.shape); // clip: everything but the piece
+    p.outsideHole = new Path2D(); p.outsideHole.rect(-1e4, -1e4, 2e4, 2e4); p.outsideHole.addPath(p.holePath); // clip: everything but the hole
+    // clips: everything but a band along each cut, so a clicked-in piece gets the same gaps as the starting logo
+    p.gapClips = makeGapClips(p, 1);
+    if (phase === 'play') clampOnScreen(p);
+  });
+}
+
+function clampOnScreen(p) { // on screen (inside the screen wall, in 3D)
+  const b = use3D() ? p.bound * R * 0.5 + Scene3D.edge() : p.bound * R, s = toScreen(p.pos); // (3D: may rest against the screen wall)
+  const x = Math.min(Math.max(s.x, b), W - b), y = Math.min(Math.max(s.y, b), H - b);
+  p.pos = toLogo(x, y);
+}
+
+// ---- Scatter: on screen, off the outline, not overlapping, min distance from slot ----
+function scatter() {
+  const placedSoFar = [];
+  const gap = 0.08; // small breathing room, logo units
+  for (const p of pieces) {
+    let best = null;
+    for (let tries = 0; tries < 4000; tries++) {
+      const m = p.bound * R + (use3D() ? Scene3D.edge() : 0); // inside the screen wall
+      const sx = m + Math.random() * (W - 2 * m);
+      const sy = m + Math.random() * (H - 2 * m);
+      const L = toLogo(sx, sy);
+      const relax = tries > 3000 ? 0.6 : 1; // only if the screen is very small
+      if (outlineDistance(L.x, L.y) < p.bound + gap * relax) continue;          // off the outline
+      if (Math.hypot(L.x - p.slot.x, L.y - p.slot.y) < CONFIG.minSlotDistInRadii * relax) continue;
+      if (placedSoFar.some(o => Math.hypot(L.x - o.pos.x, L.y - o.pos.y) < p.bound + o.bound + gap * relax)) continue;
+      best = L; break;
+    }
+    if (!best) best = toLogo(p.bound * R + (use3D() ? Scene3D.edge() : 0), p.bound * R + (use3D() ? Scene3D.edge() : 0));
+    const sign = Math.random() < 0.5 ? -1 : 1;
+    const min = CONFIG.minStartAngleDeg * Math.PI / 180;
+    p.target = best;
+    p.startAngle = sign * (min + Math.random() * (Math.PI - min));
+    p.startDist = Math.hypot(best.x - p.slot.x, best.y - p.slot.y);
+    placedSoFar.push({ pos: best, bound: p.bound });
+  }
+}
+
+// ---- Spec rules ----
+// Rotation: angle away from correct = start angle × (current distance ÷ start distance)
+function ruleAngle(p) { return p.startAngle * (distToSlot(p) / p.startDist); }
+
+// Opacity: 0% at screen edge → ~75% at the outline (driven by distance to the outline);
+// inside the outline (center): 85% rising to 90% as it nears its own slot, then 100% only within the strict black threshold.
+function ruleOpacity(p) {
+  const L = p.pos;
+  if (!outlineContains(L.x, L.y)) {
+    const r = Math.hypot(L.x, L.y), ux = L.x / r, uy = L.y / r;
+    // distance from logo center to the screen edge along this direction (logo units)
+    const tx = ux > 0 ? (W - C.x) / R / ux : ux < 0 ? -C.x / R / ux : Infinity;
+    const ty = uy > 0 ? (H - C.y) / R / uy : uy < 0 ? -C.y / R / uy : Infinity;
+    const o = outlineAlongRay(ux, uy);
+    const f = Math.min(Math.max((r - o) / (Math.min(tx, ty) - o), 0), 1);
+    return CONFIG.minOutsideOpacity + (CONFIG.maxOutsideOpacity - CONFIG.minOutsideOpacity) * darken(1 - f);
+  }
+  const d = distToSlot(p), t = blackThreshold();
+  if (d <= t) return 1;
+  const span = 1 - t; // furthest a center can be from its slot while inside, roughly
+  const f = Math.min(Math.max((d - t) / span, 0), 1);
+  return CONFIG.insideStartOpacity + (CONFIG.insideNearOpacity - CONFIG.insideStartOpacity) * darken(1 - f);
+}
+// closeness 0 (far) .. 1 (there) → 0..1, rising exponentially: slow at first, faster and faster near the end
+function darken(g) {
+  const k = CONFIG.darkenCurve;
+  return k > 0 ? (Math.exp(k * g) - 1) / (Math.exp(k) - 1) : g;
+}
+
+// ---- Drawing ----
+// the throw styles: each overrides these physics settings (L switches between them)
+const THROWS = {
+  high: { phys3dUp: 4.0, phys3dOut: 1.4, phys3dTumble: 9, phys3dSpin: 5, phys3dFriction: 0.35, phys3dBounce: 0.3, edgeBounce: false, groundDelayMs: 0 },
+  low:  { phys3dUp: 2.2, phys3dOut: 6.0, phys3dTumble: 7, phys3dSpin: 10, phys3dFriction: 0.1, phys3dBounce: 0.95, edgeBounce: true, groundDelayMs: 60 }, // edgeBounce: invisible walls at the screen edges to bounce back off
+};
+Object.assign(CONFIG, THROWS[CONFIG.throwStyle]);
+const LOOKS = {
+  light: { bg: '#f7f6f2', ink: '0,0,0', line: '#000', hint: '#8a8984', text: '#111',               // black pieces on a faint off-white (was pure white)
+           ghostA: '255,0,110', ghostB: '0,170,255', ghostBlend: 'multiply', dotLit: 1,
+           structTop: '#ecebe5', structSide: '#f7f6f2', pieceSide: '#b0b0b0', shadow3d: 0.18, pocketFloor: [0, 0, 0, 0.05] }, // structSide: the pocket's walls are the ground (same color, lit by angle); pocketFloor: tint over the pocket's floor (it gets less sky) // 3D: the walls and logo frame (top, sides), the blocks' sides, shadow strength
+  dark:  { bg: '#000', ink: '242,242,242', line: '#f2f2f2', hint: '#777', text: '#f2f2f2',         // light (#F2F2F2, the logo's gray) pieces on black
+           ghostA: '255,0,110', ghostB: '0,170,255', ghostBlend: 'screen', dotLit: 0,
+           structTop: '#151515', structSide: '#4a4a4a', pieceSide: '#bdbdbd', shadow3d: 0.5, pocketFloor: [255, 255, 255, 0.04] }, // dotLit 0: pushed dots don't brighten (looked like a spotlight)
+};
+function ease(t) { return 1 - Math.pow(1 - t, 3); }
+const lerp = (a, b, t) => a + (b - a) * t;
+const OFF = 10000; // shapes drawn this far off-screen so only their shadow shows (soft shadows and glows)
+
+// ---- Springs: things overshoot a hair and settle, instead of stopping dead ----
+// 0..1 over time (ms) for a spring that starts at 0 and settles at 1. hz = how fast, damping < 1 = overshoots (lower = more)
+function springCurve(ms, hz, damping) {
+  const w = 2 * Math.PI * hz / 1000, z = Math.min(damping, 0.999), wd = w * Math.sqrt(1 - z * z);
+  return 1 - Math.exp(-z * w * ms) * (Math.cos(wd * ms) + (z * w / wd) * Math.sin(wd * ms));
+}
+// a moving spring: pulls pos toward target, keeping velocity (logo units per ms)
+function springTo(p, target, dt, hz, damping) {
+  if (!p.vel) p.vel = { x: 0, y: 0 };
+  const w = 2 * Math.PI * hz / 1000; let x = p.pos.x, y = p.pos.y, rem = dt;
+  while (rem > 0) {
+    const h = Math.min(rem, 4);
+    p.vel.x += (-w * w * (x - target.x) - 2 * damping * w * p.vel.x) * h;
+    p.vel.y += (-w * w * (y - target.y) - 2 * damping * w * p.vel.y) * h;
+    x += p.vel.x * h; y += p.vel.y * h; rem -= h;
+  }
+  p.pos = { x, y };
+}
+// carried weight: a held piece leans into the direction it's moving and wobbles upright when it stops
+function trackVelocity(p, dt) {
+  if (dt <= 0) return;
+  const v = p.prevPos ? { x: (p.pos.x - p.prevPos.x) * R / dt * 1000, y: (p.pos.y - p.prevPos.y) * R / dt * 1000 } : { x: 0, y: 0 }; // screen px/s
+  p.sv = p.sv || { x: 0, y: 0 };
+  const k = 1 - Math.exp(-dt / CONFIG.tiltSmoothMs);
+  p.sv.x += (v.x - p.sv.x) * k; p.sv.y += (v.y - p.sv.y) * k;
+  p.prevPos = { ...p.pos };
+}
+function updateTilt(p, dt, active) {
+  const max = CONFIG.tiltMaxDeg * Math.PI / 180;
+  const target = active && p.sv ? Math.max(-max, Math.min(max, p.sv.x / 1000 * CONFIG.tiltDegPer1000 * Math.PI / 180)) : 0;
+  p.tilt = p.tilt || 0; p.tiltV = p.tiltV || 0;
+  const w = 2 * Math.PI * CONFIG.tiltSpringHz / 1000, z = CONFIG.tiltSpringDamping; let rem = dt;
+  while (rem > 0) { const h = Math.min(rem, 4); p.tiltV += (-w * w * (p.tilt - target) - 2 * z * w * p.tiltV) * h; p.tilt += p.tiltV * h; rem -= h; }
+}
+// the finished logo's little settle when it lands (scale bump that rings out). 0 when CONFIG.settlePop is 0
+let settleStart = null;
+function settleBump(now) {
+  if (settleStart === null || !(CONFIG.settlePop > 0)) return 0;
+  const t = now - settleStart; if (t > 2000) return 0;
+  const w = 2 * Math.PI * CONFIG.settleSpringHz / 1000, z = CONFIG.settleSpringDamping;
+  return CONFIG.settlePop * Math.exp(-z * w * t) * Math.sin(w * Math.sqrt(1 - z * z) * t);
+}
+
+// ---- Organic vibration: smooth random tremor instead of steady sine waves (still scaled by the music) ----
+function vnoise(x, seed) {
+  const i = Math.floor(x), f = x - i, u = f * f * (3 - 2 * f);
+  const h = n => { const t = Math.sin(n * 127.1 + seed * 311.7) * 43758.5453; return (t - Math.floor(t)) * 2 - 1; };
+  return h(i) * (1 - u) + h(i + 1) * u;
+}
+function tremor(sec, seed) { const f = CONFIG.vibrateHz * 2; return 1.3 * (0.65 * vnoise(sec * f, seed) + 0.35 * vnoise(sec * f * 2.3, seed + 7)); }
+
+// ---- Dot grid: super subtle, the dots part around a piece as it's dragged over them and spring back ----
+let grid = null, mouse = null; // mouse: where the pointer is over the page, for the dots
+function buildGrid() {
+  const sp = CONFIG.dotGridPx; if (!(sp > 0)) { grid = null; return; }
+  const ox = ((C.x % sp) + sp) % sp, oy = ((C.y % sp) + sp) % sp, xs = [], ys = [];
+  for (let y = oy; y < H; y += sp) for (let x = ox; x < W; x += sp) { xs.push(x); ys.push(y); }
+  const n = xs.length;
+  grid = { n, x: Float32Array.from(xs), y: Float32Array.from(ys), dx: new Float32Array(n), dy: new Float32Array(n), vx: new Float32Array(n), vy: new Float32Array(n) };
+}
+let shockStart = null;
+function shockRings(now) { // the rings going out now: radius (px) and strength k (1 → 0 as each fades), or null when all are gone
+  if (shockStart === null) return null;
+  const out = [];
+  for (let i = 0; i < Math.max(1, CONFIG.shockRings); i++) {
+    const t = (now - shockStart - i * CONFIG.shockRingGapMs) / CONFIG.shockMs;
+    if (t >= 0 && t < 1) out.push({ r: ease(t) * Math.hypot(W, H) * 0.6, k: (1 - t) * Math.pow(CONFIG.shockRingFalloff, i) });
+  }
+  if (!out.length && now - shockStart > CONFIG.shockMs + CONFIG.shockRings * CONFIG.shockRingGapMs) shockStart = null;
+  return out.length ? out : null;
+}
+// impact rings: where a piece strikes the ground during the throw
+const impacts = [];
+window.groundHit = (x, y, v, atEl, shape) => impacts.push({ x, y, v, start: phaseStart + atEl, ...rippleBase(shape, x, y) });
+function rippleBase(shape, x, y) { // the outline, evened out to N points round it, with which way is "out" at each
+  const N = 72;
+  if (!shape || shape.length < 3) shape = [...Array(12).keys()].map(i => ({ x: x + 6 * Math.cos(i / 12 * 2 * Math.PI), y: y + 6 * Math.sin(i / 12 * 2 * Math.PI) }));
+  const cum = [0]; for (let i = 1; i <= shape.length; i++) { const a = shape[i - 1], b = shape[i % shape.length]; cum.push(cum[i - 1] + Math.hypot(b.x - a.x, b.y - a.y)); }
+  const L = cum[cum.length - 1], pts = []; let j = 0;
+  for (let i = 0; i < N; i++) { const d = L * i / N; while (cum[j + 1] < d) j++; const a = shape[j], b = shape[(j + 1) % shape.length], u = (d - cum[j]) / ((cum[j + 1] - cum[j]) || 1); pts.push({ x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u }); }
+  const cx = pts.reduce((s, q) => s + q.x, 0) / N, cy = pts.reduce((s, q) => s + q.y, 0) / N;
+  const dirs = pts.map((q, i) => { // outward: the outline's own normal, leaning toward straight out from the middle so dents don't fold over
+    const a = pts[(i - 1 + N) % N], b = pts[(i + 1) % N]; let nx = b.y - a.y, ny = -(b.x - a.x); const l = Math.hypot(nx, ny) || 1; nx /= l; ny /= l;
+    let rx = q.x - cx, ry = q.y - cy; const rl = Math.hypot(rx, ry) || 1; rx /= rl; ry /= rl; if (nx * rx + ny * ry < 0) { nx = -nx; ny = -ny; }
+    const mx = nx + rx, my = ny + ry, ml = Math.hypot(mx, my) || 1; return { x: mx / ml, y: my / ml };
+  });
+  return { pts, dirs, ph: [Math.random() * 6.28, Math.random() * 6.28, Math.random() * 6.28] };
+}
+function drawImpacts(now, look) {
+  if (phase !== 'exploding' && phase !== 'play') { impacts.length = 0; return; }
+  // the ground sits a block below where the page lines up with the 3D view: a touch lower and closer to the middle on screen
+  const T = CONFIG.blockThick * R, D = CONFIG.cam3dDist * H, k = D / (D + T), oy = (CONFIG.camTilt || 0) * T;
+  ctx.save(); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  for (let i = impacts.length - 1; i >= 0; i--) {
+    const h = impacts[i], str = Math.min(h.v / CONFIG.impactFullSpeed, 1), size = CONFIG.impactMinPx + (CONFIG.impactMaxPx - CONFIG.impactMinPx) * str;
+    const x = C.x + (h.x - C.x) * k, y = C.y + (h.y + oy - C.y) * k; let alive = false;
+    for (let j = 0; j < CONFIG.impactRings; j++) {
+      const t = (now - h.start - j * CONFIG.impactRingGapMs) / CONFIG.impactMs; if (t >= 1) continue; alive = true; if (t < 0) continue;
+      const a = CONFIG.impactOpacity * (0.5 + 0.5 * str) * Math.pow(1 - t, 2) * Math.pow(0.6, j);
+      // out from the outline; the farther it goes, the rounder and wobblier (less like the piece)
+      const d = size * ease(t), N = h.pts.length, wob = CONFIG.rippleWobblePx * t;
+      let q = h.pts.map((p, i) => { const th = i / N * 2 * Math.PI, w = wob * (0.5 * Math.sin(3 * th + h.ph[0] + j) + 0.3 * Math.sin(5 * th + h.ph[1]) + 0.2 * Math.sin(2 * th + h.ph[2] + 2 * t));
+        return { x: p.x + h.dirs[i].x * (d + w), y: p.y + h.dirs[i].y * (d + w) }; });
+      for (let pass = Math.round(CONFIG.rippleSmooth * t); pass > 0; pass--) q = q.map((p, i) => { const a1 = q[(i - 1 + N) % N], b1 = q[(i + 1) % N]; return { x: (a1.x + 2 * p.x + b1.x) / 4, y: (a1.y + 2 * p.y + b1.y) / 4 }; });
+      ctx.strokeStyle = `rgba(${look.ink},${a})`; ctx.lineWidth = CONFIG.impactWidthPx * (1 - 0.6 * t); ctx.lineJoin = 'round';
+      ctx.beginPath(); q.forEach((p, i) => { const px = C.x + (p.x - C.x) * k, py = C.y + (p.y + oy - C.y) * k; i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); }); ctx.closePath(); ctx.stroke();
+    }
+    if (!alive) impacts.splice(i, 1);
+  }
+  ctx.restore();
+}
+function drawShock(now, look) {
+  const rings = shockRings(now); if (!rings || !(CONFIG.shockOpacity > 0)) return;
+  ctx.save(); ctx.shadowBlur = 6 * dpr;
+  for (const sh of rings) {
+    ctx.strokeStyle = `rgba(${look.ink},${CONFIG.shockOpacity * sh.k * sh.k})`; ctx.lineWidth = CONFIG.shockWidthPx * (0.3 + 0.7 * sh.k);
+    ctx.shadowColor = `rgba(${look.ink},${0.5 * sh.k})`;
+    ctx.beginPath(); ctx.arc(C.x, C.y, sh.r, 0, Math.PI * 2); ctx.stroke();
+  }
+  ctx.restore();
+}
+function gridDraw(dt, look) {
+  if (!CONFIG.showGrid) return;
+  if (!grid) return;
+  const shock = CONFIG.shockPushPx > 0 ? shockRings(performance.now()) : null;
+  const g = grid, held = drag?.piece;
+  let hx = 0, hy = 0, reach = 0, push = 0;
+  if (held && phase === 'play') {
+    const s = toScreen(held.pos); hx = s.x; hy = s.y; reach = held.bound * R * CONFIG.dotReach;
+    push = CONFIG.dotPushPx * (held.lift || 0) * (1 + CONFIG.dotHitBoost * (meter[held.id]?.hit || 0)); // a little extra on its track's hits
+  } else if (mouse) { // the mouse moving over the page parts the dots too, more gently
+    hx = mouse.x; hy = mouse.y; reach = CONFIG.dotHoverReachPx; push = CONFIG.dotHoverPushPx;
+  }
+  // the cushion: where a 3D block touches the ground, the dots dip toward it (harder hits dip more)
+  const dents = [];
+  if (phase === 'exploding') pieces.forEach(p => { const pr = p.presses; if (pr) for (let k = 0; k < pr.length; k += 3) dents.push(pr[k], pr[k + 1] + (use3D() ? (CONFIG.camTilt || 0) * CONFIG.blockThick * R : 0), CONFIG.dentPx * (1 + Math.min(CONFIG.dentHitBoost * pr[k + 2], 1)) / Math.max(pr.length / 3, 1) * 2); });
+  const dr = CONFIG.dentReachPx;
+  const w = 2 * Math.PI * CONFIG.dotSpringHz / 1000, z = CONFIG.dotSpringDamping, r = CONFIG.dotRadiusPx;
+  const base = new Path2D(), lit = new Path2D();
+  for (let i = 0; i < g.n; i++) {
+    let tx = 0, ty = 0;
+    if (push > 0) {
+      const ex = g.x[i] - hx, ey = g.y[i] - hy, d = Math.hypot(ex, ey);
+      if (d < reach && d > 0.001) { const f = 1 - d / reach, m = push * f * f / d; tx = ex * m; ty = ey * m; }
+    }
+    for (let k = 0; k < dents.length; k += 3) { // pulled in toward the dent
+      const ex = g.x[i] - dents[k], ey = g.y[i] - dents[k + 1];
+      if (Math.abs(ex) > dr || Math.abs(ey) > dr) continue;
+      const d = Math.hypot(ex, ey); if (d >= dr || d < 0.001) continue;
+      const f = 1 - d / dr, m = dents[k + 2] * f * f * Math.min(d / 8, 1) / d; tx -= ex * m; ty -= ey * m;
+    }
+    if (shock) { // each ring pushes dots outward as it passes, and they spring back
+      const ex = g.x[i] - C.x, ey = g.y[i] - C.y, d = Math.hypot(ex, ey) || 1;
+      for (const sh of shock) {
+        const q = (d - sh.r) / CONFIG.shockBandPx;
+        if (Math.abs(q) < 3) { const m = CONFIG.shockPushPx * sh.k * Math.exp(-q * q) / d; tx += ex * m; ty += ey * m; }
+      }
+    }
+    if (tx || ty || g.dx[i] || g.dy[i] || g.vx[i] || g.vy[i]) {
+      let rem = dt;
+      while (rem > 0) {
+        const h = Math.min(rem, 8);
+        g.vx[i] += (-w * w * (g.dx[i] - tx) - 2 * z * w * g.vx[i]) * h; g.vy[i] += (-w * w * (g.dy[i] - ty) - 2 * z * w * g.vy[i]) * h;
+        g.dx[i] += g.vx[i] * h; g.dy[i] += g.vy[i] * h; rem -= h;
+      }
+      if (!tx && !ty && Math.abs(g.dx[i]) + Math.abs(g.dy[i]) < 0.02 && Math.abs(g.vx[i]) + Math.abs(g.vy[i]) < 1e-4) g.dx[i] = g.dy[i] = g.vx[i] = g.vy[i] = 0;
+    }
+    const x = g.x[i] + g.dx[i], y = g.y[i] + g.dy[i], path = Math.abs(g.dx[i]) + Math.abs(g.dy[i]) > 0.4 ? lit : base;
+    path.moveTo(x + r, y); path.arc(x, y, r, 0, 2 * Math.PI);
+  }
+  ctx.fillStyle = `rgba(${look.ink},${CONFIG.dotOpacity})`; ctx.fill(base);
+  ctx.fillStyle = `rgba(${look.ink},${CONFIG.dotOpacity + CONFIG.dotLitOpacity * look.dotLit})`; ctx.fill(lit);
+}
+
+// ---- Fragments: small shards on the explosion, fine dust off the edges when the logo settles ----
+const frags = [];
+function burst(kind) {
+  const ex = kind === 'explode', n = ex ? CONFIG.fragExplodeCount : CONFIG.fragSettleCount, k = R / 150;
+  for (let i = 0; i < n; i++) {
+    let q;
+    if (ex) { const c = CUTS[Math.floor(Math.random() * CUTS.length)]; q = c[Math.floor(Math.random() * c.length)]; } // from the cracks
+    else { const e = Math.floor(Math.random() * 4), a = TRAP[e], b = TRAP[(e + 1) % 4], t = Math.random(); q = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }; } // off the outer edge
+    const ang = Math.atan2(q.y, q.x) + (Math.random() - 0.5) * 1.2; // outward from the center
+    const top = ex ? CONFIG.fragExplodeSpeed : CONFIG.fragSettleSpeed, sp = top * (0.3 + 0.7 * Math.random()) * k;
+    const size = (ex ? 2 + Math.random() * 4 : 1 + Math.random() * 2) * Math.max(k, 0.7);
+    const pts = [0, 1, 2].map(j => { const a = j * 2.094 + (Math.random() - 0.5) * 0.9, r = size * (0.6 + Math.random() * 0.5); return [Math.cos(a) * r, Math.sin(a) * r]; });
+    frags.push({ x: C.x + q.x * R, y: C.y + q.y * R, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp, rot: Math.random() * 6.28, vr: (Math.random() - 0.5) * 14,
+                 pts, age: 0, life: ex ? 600 + Math.random() * 900 : 400 + Math.random() * 600, alpha: ex ? 0.85 : 0.55 });
+  }
+}
+function fragsDraw(dt, look) {
+  for (let i = frags.length - 1; i >= 0; i--) {
+    const f = frags[i]; f.age += dt;
+    if (f.age >= f.life) { frags.splice(i, 1); continue; }
+    const dr = Math.exp(-dt / CONFIG.fragDragMs);
+    f.vx *= dr; f.vy *= dr; f.vr *= dr; f.x += f.vx * dt / 1000; f.y += f.vy * dt / 1000; f.rot += f.vr * dt / 1000;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.translate(f.x, f.y); ctx.rotate(f.rot);
+    ctx.fillStyle = `rgba(${look.ink},${f.alpha * Math.pow(1 - f.age / f.life, 1.5)})`;
+    ctx.beginPath(); f.pts.forEach(([x, y], j) => j ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); ctx.closePath(); ctx.fill();
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+// ---- Light running along the seams as the logo stitches: starts at the center junction and runs out to the edges ----
+let seamStart = null, SEAMS = null;
+function makeSeams() {
+  const [cA1, cA2, cB, cC, cD] = CUTS, len = pts => pts.reduce((s, q, i) => i ? s + Math.hypot(q.x - pts[i - 1].x, q.y - pts[i - 1].y) : 0, 0);
+  const s = (pts, delay) => { const cum = [0]; for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y)); return { pts, cum, len: cum[cum.length - 1], delay }; };
+  const toK = len(cA2); // the lights from the junction reach the upper junction after this far, then carry on up and right
+  SEAMS = [s(rev(cA2), 0), s(cC, 0), s(cD, 0), s(rev(cA1), toK), s(cB, toK)];
+}
+function seamPoint(sm, d) {
+  d = Math.max(0, Math.min(d, sm.len)); let i = 1; while (i < sm.cum.length - 1 && sm.cum[i] < d) i++;
+  const a = sm.pts[i - 1], b = sm.pts[i], t = (d - sm.cum[i - 1]) / ((sm.cum[i] - sm.cum[i - 1]) || 1);
+  return { x: C.x + (a.x + (b.x - a.x) * t) * R, y: C.y + (a.y + (b.y - a.y) * t) * R };
+}
+function drawSeamLight(now) { // call with the logo's transform already applied
+  if (seamStart !== null && CONFIG.seamFlashMs > 0) { // a quick flash along every crack at once
+    const t = (now - seamStart) / CONFIG.seamFlashMs; if (t >= 1 || t < 0) { if (t >= 1) seamStart = null; return; }
+    const a = CONFIG.seamFlashOpacity * Math.min(t / 0.12, 1) * Math.pow(1 - Math.max(t - 0.12, 0) / 0.88, 2); // snaps on, fades
+    ctx.save();
+    if (use3D() && CONFIG.logoStyle !== 'walls') { // the logo sits down in its pocket: a touch lower and smaller on screen (the view's tilt and perspective)
+      const T = CONFIG.blockThick * R, dep = CONFIG.pocketDepth * T, D = CONFIG.cam3dDist * H, k = D / (D + dep);
+      ctx.translate(C.x, C.y); ctx.scale(k, k); ctx.translate(-C.x, -C.y + (CONFIG.camTilt || 0) * dep);
+    }
+    ctx.clip(logoPath, 'evenodd'); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.shadowColor = `rgba(255,255,255,${a})`; ctx.shadowBlur = CONFIG.seamFlashBlurPx * dpr; ctx.strokeStyle = `rgba(255,255,255,${a})`; ctx.lineWidth = CONFIG.seamFlashWidthPx;
+    for (const c of CUTS) { ctx.beginPath(); c.forEach((q, i) => i ? ctx.lineTo(C.x + q.x * R, C.y + q.y * R) : ctx.moveTo(C.x + q.x * R, C.y + q.y * R)); ctx.stroke(); }
+    ctx.restore(); return;
+  }
+  if (seamStart === null || !(CONFIG.seamLightSpeed > 0)) return;
+  if (!SEAMS) makeSeams();
+  const run = (now - seamStart) / 1000 * CONFIG.seamLightSpeed, trail = CONFIG.seamLightTrail, N = 16;
+  if (SEAMS.every(sm => run - sm.delay - trail > sm.len)) { seamStart = null; return; }
+  ctx.save(); ctx.clip(logoPath, 'evenodd');
+  ctx.lineCap = 'round'; ctx.shadowColor = 'rgba(255,255,255,0.9)'; ctx.shadowBlur = 8 * dpr;
+  for (const sm of SEAMS) {
+    const head = run - sm.delay; if (head <= 0 || head - trail > sm.len) continue;
+    const endFade = Math.max(0, Math.min(1, (sm.len + trail * 0.4 - head) / (trail * 0.6))); // dims as it runs off the edge
+    for (let j = 0; j < N; j++) {
+      const d0 = head - trail + trail * j / N, d1 = head - trail + trail * (j + 1) / N;
+      if (d1 <= 0 || d0 >= sm.len) continue;
+      const a = seamPoint(sm, d0), b = seamPoint(sm, d1), al = Math.pow((j + 1) / N, 2) * endFade * CONFIG.seamLightOpacity;
+      ctx.strokeStyle = `rgba(255,255,255,${al})`; ctx.lineWidth = 1.2 + 1.6 * (j + 1) / N;
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+function settle(now) { // the logo has stitched together and lands
+  settleStart = now; seamStart = now;
+  shakeScreen(CONFIG.shakeSettlePx, CONFIG.shakeSettleMs);
+  burst('settle');
+}
+
+let pulseEnv = 0; // the finished logo's pulse: the music's loudness, smoothed
+// Screen shake: the whole canvas jolts and settles. A new shake only takes over if it's stronger than what's left of the current one.
+let shake = null;
+function shakeScreen(px, ms) {
+  const now = performance.now();
+  const left = shake ? shake.px * Math.max(1 - (now - shake.start) / shake.ms, 0) : 0;
+  if (px > 0 && ms > 0 && px >= left) shake = { px, ms, start: now };
+}
+function shakeUpdate(now) {
+  if (!shake) return;
+  const k = 1 - (now - shake.start) / shake.ms;
+  if (k <= 0) { shake = null; canvas.style.transform = topCanvas.style.transform = ''; return; }
+  const a = shake.px * k * k; // strong at first, settling quickly
+  canvas.style.transform = topCanvas.style.transform = `translate(${((Math.random() * 2 - 1) * a).toFixed(2)}px, ${((Math.random() * 2 - 1) * a).toFixed(2)}px)`;
+}
+// shadow from a light at the top left: the block (blockThick thick) is a stack of slices from its bottom to its top,
+// each throwing the piece's shape down and to the right by its height. Lifted or flying, the whole stack is higher, so the
+// shadow moves away, gets softer and fainter. Drawn far off-screen and only the (blurred) shadow moved back into place.
+function pieceShadow(it) {
+  const { p, s, a, ang } = it, sc = it.sc || 1, T = CONFIG.blockThick * R;
+  const fly = phase === 'exploding' ? (p.air || 0) : 0, lift = phase === 'exploding' ? 0 : (p.lift || 0);
+  const z0 = (fly * CONFIG.flyHeight + lift * CONFIG.liftHeight) * T; // height of the bottom of the block
+  const up = Math.min(z0 / T, 1), hi = Math.min(z0 / (CONFIG.flyHeight * T), 1);
+  const op = lerp(CONFIG.restShadowOpacity * a, CONFIG.liftShadowOpacity, up) * lerp(1, CONFIG.flyShadowOpacity / CONFIG.liftShadowOpacity, hi);
+  if (op < 0.003) return;
+  const [lx, ly] = CONFIG.blockLight, ll = Math.hypot(lx, ly), dx = -lx / ll * CONFIG.lightSlope, dy = -ly / ll * CONFIG.lightSlope; // away from the light, per px of height
+  const f = 0, c = 1, sn = 0;
+  const nx = -Math.sin(p.flipAxis || 0), ny = Math.cos(p.flipAxis || 0), tumbling = Math.abs(sn) > 0.002;
+  const zc = z0 + T / 2, n = Math.min(Math.max(Math.ceil(T * CONFIG.lightSlope / 0.75), 2), 40), stack = new Path2D();
+  const base = new DOMMatrix([dpr, 0, 0, dpr, 0, 0]), q = { ...p, flip: f };
+  for (let i = 0; i <= n; i++) {
+    const z = -T / 2 + T * i / n, zh = zc + z * c; // this slice's height above the ground
+    const ox = -z * sn * nx + dx * zh - OFF, oy = -z * sn * ny + dy * zh;
+    stack.addPath(p.shape, base.multiply(blockMatrix(q, s, ang, 1, ox, oy))); // on the ground: natural size, not the flight's enlargement
+  }
+  ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0);
+  if (!tumbling) { ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.translate(s.x, s.y); ctx.rotate(ang); ctx.scale(sc, sc); ctx.clip(p.outsideShape, 'evenodd'); ctx.setTransform(1, 0, 0, 1, 0, 0); } // not under the piece itself
+  ctx.shadowColor = `rgba(0,0,0,${op})`;
+  ctx.shadowBlur = (CONFIG.shadowSoftPx + CONFIG.shadowSoftPerPx * z0) * dpr;
+  ctx.shadowOffsetX = OFF * dpr; ctx.shadowOffsetY = 0;
+  ctx.fillStyle = '#000'; ctx.fill(stack);
+  ctx.restore();
+}
+function blockMatrix(p, s, ang, sc, ox, oy) {
+  const c = Math.cos(p.flip), d = 180 / Math.PI, psi = (p.flipAxis || 0) * d;
+  return new DOMMatrix().translateSelf(s.x + ox, s.y + oy).rotateSelf(psi).scaleSelf(1, c).rotateSelf(-psi).rotateSelf(ang * d).scaleSelf(sc, sc);
+}
+function pieceDraw(it, look) {
+  const { p, s, a, ang } = it, sc = it.sc || 1;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.translate(s.x, s.y); ctx.rotate(ang); ctx.scale(sc, sc);
+  ctx.save();
+  if (p.clicked && (phase === 'play' || phase === 'snapping')) p.gapClips.forEach(c => ctx.clip(c, 'evenodd')); // clicked in: same gaps as the starting logo
+  ctx.globalAlpha = a;
+  ctx.fillStyle = `rgb(${look.ink})`; ctx.fill(p.shape);
+  ctx.globalAlpha = 1;
+  if (phase !== 'intro' && CONFIG.pieceOutlines) {
+    ctx.strokeStyle = look.line; ctx.lineWidth = 1.5; ctx.lineJoin = 'round';
+    if (CONFIG.circleOutlines) ctx.stroke(p.shape); // one line all the way round, following the curve
+    else { ctx.save(); ctx.clip(p.outsideHole, 'evenodd'); ctx.stroke(p.path); ctx.restore(); } // no line on the curved edge
+  }
+  ctx.restore();
+}
+function setClass(el, cls, on) { if (el.classList.contains(cls) !== on) el.classList.toggle(cls, on); }
+
+function draw(now) {
+  const look = LOOKS[CONFIG.look];
+  const dt = Math.min(now - (lastNow || now), 100);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.globalAlpha = 1;
+  ctx.fillStyle = look.bg; ctx.fillRect(0, 0, W, H);
+  gridDraw(dt, look);
+  drawShock(now, look); drawImpacts(now, look);
+  const s3 = use3D();
+  ctxTop.setTransform(1, 0, 0, 1, 0, 0); ctxTop.clearRect(0, 0, topCanvas.width, topCanvas.height); ctxTop.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  if (phase !== 'intro' && phase !== 'done' && !s3) { // (in 3D the logo is a raised frame instead)
+    // the logo in the center: faint interior (circle left see-through), then its outline: trapezoid + circle
+    ctx.fillStyle = `rgba(${look.ink},${CONFIG.logoFillOpacity})`; ctx.fill(logoPath, 'evenodd');
+    if (CONFIG.logoInnerShadowOpacity > 0) { // inner shadow: everything outside the logo casts a soft shadow, and only the part inside the logo shows
+      ctx.save(); ctx.clip(logoPath, 'evenodd');
+      ctx.shadowColor = `rgba(0,0,0,${CONFIG.logoInnerShadowOpacity})`;
+      ctx.shadowBlur = CONFIG.logoInnerShadowBlurPx * dpr; ctx.shadowOffsetY = CONFIG.logoInnerShadowDropPx * dpr;
+      ctx.fillStyle = '#000'; ctx.fill(logoOutside, 'evenodd');
+      ctx.restore();
+    }
+    ctx.save(); ctx.globalAlpha = CONFIG.logoOutlineOpacity;
+    ctx.beginPath(); TRAP.forEach((q, i) => i ? ctx.lineTo(C.x + q.x * R, C.y + q.y * R) : ctx.moveTo(C.x + q.x * R, C.y + q.y * R));
+    ctx.closePath(); ctx.strokeStyle = look.line; ctx.lineWidth = 1.5; ctx.lineJoin = 'round'; ctx.stroke();
+    ctx.beginPath(); ctx.arc(C.x + CIRCLE.c.x * R, C.y + CIRCLE.c.y * R, CIRCLE.r * R, 0, Math.PI * 2);
+    ctx.stroke(); ctx.restore();
+  }
+
+  if (phase === 'exploding' && flight3d) { // 3D: the physics throw plays back; the 3D layer draws the blocks
+    if (Scene3D.flight(now - phaseStart, look)) {
+      pieces.forEach(p => { p.pos = p.target; p.angle = ruleAngle(p); p.prevPos = null; p.sc = 1; p.air = 0; p.presses = null; });
+      phase = 'play'; flight3d = false; Scene3D.endFlight(now);
+    }
+  } else if (phase === 'exploding') { // each piece leaves at its own moment, flies out on a spring, overshoots a little and settles
+    const el = now - phaseStart; let all = true;
+    pieces.forEach(p => {
+      const tm = el - (p.delay || 0);
+      if (tm < CONFIG.explodeMs) all = false;
+      const e = tm <= 0 ? 0 : tm >= CONFIG.explodeMs ? 1 : springCurve(tm, CONFIG.explodeSpringHz, CONFIG.explodeSpringDamping);
+      p.explodeE = e;
+      p.pos = { x: p.slot.x + (p.target.x - p.slot.x) * e, y: p.slot.y + (p.target.y - p.slot.y) * e };
+      // in the air: twirls (fast at first, slowing), lifted toward you; then lands with a little squash and a jolt
+      const land = CONFIG.explodeMs * CONFIG.explodeLandAt, u = Math.min(Math.max(tm / land, 0), 1);
+      const twirl = (p.spinDir || 1) * CONFIG.explodeTurns * 2 * Math.PI * (1 - Math.pow(1 - u, 3)); // whole turns, so it ends facing its start angle
+      p.angle = p.startAngle * e + twirl;
+      p.air = tm > 0 && u < 1 ? 4 * u * (1 - u) : 0; // height: thrown up, slows at the top, falls faster and faster (gravity)
+      let sc = 1 + CONFIG.explodeAirScale * p.air;
+      if (tm >= land) {
+        const t = tm - land, w = 2 * Math.PI * 7 / 1000;
+        sc -= CONFIG.explodeLandSquash * Math.exp(-0.35 * w * t) * Math.sin(w * t);
+        if (!p.landed) { p.landed = true; shakeScreen(CONFIG.shakeLandPx, CONFIG.shakeLandMs); }
+      }
+      p.sc = sc;
+    });
+    if (all) { pieces.forEach(p => { p.pos = p.target; p.angle = ruleAngle(p); p.prevPos = null; p.sc = 1; p.air = 0; }); phase = 'play'; }
+  } else if (phase === 'play') {
+    pieces.forEach(p => {
+      const held = drag?.piece === p;
+      if (p.goal) {
+        if (p.clicked) springTo(p, p.slot, dt, CONFIG.clickSpringHz, CONFIG.clickSpringDamping); // clicked in: springs into its spot
+        else { // heavy: ease toward where the pointer is pulling it
+          p.vel = null;
+          const tau = CONFIG.dragLagMs / 4, k = tau > 0 ? 1 - Math.exp(-dt / tau) : 1;
+          let mx = (p.goal.x - p.pos.x) * k, my = (p.goal.y - p.pos.y) * k;
+          const step = Math.hypot(mx, my), cap = scaled(CONFIG.maxSpeedPx) * dt / 1000;
+          if (CONFIG.maxSpeedPx > 0 && step > cap) { mx *= cap / step; my *= cap / step; } // top speed
+          p.pos = { x: p.pos.x + mx, y: p.pos.y + my };
+        }
+        // clicks in when the piece itself (not the pointer) reaches its spot, even while coasting after release
+        if (!p.clicked && distToSlot(p) > scaled(CONFIG.clickInPx)) p.armed = true; // must leave the spot before it can click in again
+        if (!p.clicked && p.armed && distToSlot(p) <= scaled(CONFIG.clickInPx)) {
+          p.clicked = true; playOneShot('clickIn'); shakeScreen(CONFIG.shakeClickInPx, CONFIG.shakeClickInMs);
+          // carries some of its momentum into the spring, so it overshoots a little in the direction it was moving
+          const vmax = 2 * Math.PI * CONFIG.clickSpringHz / 1000 * scaled(CONFIG.clickInPx) * 0.5; // caps the overshoot
+          let vx = (p.sv?.x || 0) / R / 1000 * CONFIG.clickCarry, vy = (p.sv?.y || 0) / R / 1000 * CONFIG.clickCarry;
+          const v = Math.hypot(vx, vy); if (v > vmax) { vx *= vmax / v; vy *= vmax / v; }
+          p.vel = { x: vx, y: vy };
+          if (drag?.piece !== p) checkPlaced(p);
+        }
+      }
+      trackVelocity(p, dt);
+      p.angle = ruleAngle(p);
+      updateTilt(p, dt, held && !p.clicked);
+    });
+  } else if (phase === 'snapping') { // the cracks stitch shut, one piece a moment after another
+    const el = now - phaseStart; let all = true;
+    pieces.forEach(p => {
+      const t = Math.min(Math.max((el - (p.delay || 0)) / CONFIG.snapMs, 0), 1), e = easeInOut(t);
+      if (t < 1) all = false;
+      p.pos = { x: p.snapFrom.x + (p.slot.x - p.snapFrom.x) * e, y: p.snapFrom.y + (p.slot.y - p.snapFrom.y) * e };
+      p.angle = p.snapAngle * (1 - e);
+      if (p.gapE !== e) { p.gapClips = makeGapClips(p, 1 - e); p.gapE = e; } // the gaps close as they come together
+      updateTilt(p, dt, false);
+    });
+    if (all) { phase = 'done'; phaseStart = now; settle(now); }
+  }
+
+  const order = [...pieces].sort((a, b) => (a === drag?.piece) - (b === drag?.piece));
+  if (phase === 'done') { // reassembled: one solid shape, no fracture lines, pulsing with the music's loudness
+    // still at normal size until the fifth layer comes in, then the pulse grows in gently
+    const ramp = layer5Start === null ? 0 : easeInOut(Math.min((now - layer5Start) / CONFIG.pulseEaseInMs, 1));
+    const mix = Math.max(0, ...Object.keys(meter).map(id => meter[id].env * (layerVol[id] || 0))); // loudest track, as heard
+    pulseEnv += (mix - pulseEnv) * (1 - Math.exp(-dt / (mix > pulseEnv ? CONFIG.pulseAttackMs : CONFIG.pulseReleaseMs)));
+    const scale = (1 + ramp * (CONFIG.pulseSmall + (CONFIG.pulseBig - CONFIG.pulseSmall) * pulseEnv - 1)) * (1 + settleBump(now)); // quiet = small, loud = big
+    drawGhosts(now, look, scale);
+    if (s3) Scene3D.render({ look, now, logoScale: scale }); // the blocks, whole, in their frame
+    if (s3) ctx = ctxTop; // the seam light goes over the blocks
+    ctx.save(); ctx.translate(C.x, C.y); ctx.scale(scale, scale); ctx.translate(-C.x, -C.y);
+    if (!s3) {
+    ctx.save(); // contact shadow, then the logo
+    ctx.shadowColor = `rgba(0,0,0,${CONFIG.contactShadowOpacity})`; ctx.shadowBlur = CONFIG.contactShadowBlurPx * dpr; ctx.shadowOffsetY = CONFIG.contactShadowDropPx * dpr;
+    ctx.fillStyle = `rgb(${look.ink})`; ctx.fill(logoPath, 'evenodd');
+    ctx.restore();
+    }
+    drawSeamLight(now);
+    ctx.restore(); ctx = ctxMain;
+  } else {
+    drawGhosts(now, look, 1);
+    // clicked-in pieces move together, driven by all their tracks at once, so the cracks stay the same width
+    const inIds = pieces.filter(q => q.clicked).map(q => q.id);
+    const groupLvl = Math.max(0, ...inIds.map(id => meter[id]?.env || 0)), groupHit = Math.max(0, ...inIds.map(id => meter[id]?.hit || 0));
+    const items = order.map(p => {
+      const s = toScreen(p.pos), held = drag?.piece === p;
+      // lift: shadow eases in while held, out when let go
+      p.lift = p.lift || 0;
+      p.lift += ((held ? 1 : 0) - p.lift) * (1 - Math.exp(-dt / ((held ? CONFIG.liftUpMs : CONFIG.liftDownMs) / 3)));
+      if (phase === 'exploding') p.lift = p.air || 0; // in the air at the explosion: lifted shadow
+      // vibrate while its music plays (held, or clicked in), fading in and out like its layer
+      const playing = phase === 'play' && (held || p.clicked);
+      p.vib = p.vib || 0;
+      p.vib = playing ? Math.min(p.vib + dt / AUDIO.layerFadeInMs, 1) : Math.max(p.vib - dt / AUDIO.layerFadeOutMs, 0);
+      if (p.vib > 0 && CONFIG.vibratePx > 0) {
+        // follows its own track: louder = stronger, with an extra kick on a loud hit. An uneven, organic tremor rather than a steady buzz.
+        // clicked-in pieces all buzz together (same motion), so the cracks between them stay the same width
+        const lvl = p.clicked ? groupLvl : (meter[p.id]?.env || 0), hit = p.clicked ? groupHit : (meter[p.id]?.hit || 0);
+        const seed = p.clicked ? 1 : p.id * 10 + 3;
+        const a = p.vib * (CONFIG.vibratePx * (CONFIG.vibrateQuiet + (1 - CONFIG.vibrateQuiet) * lvl) + CONFIG.vibrateHitPx * hit);
+        s.x += a * tremor(now / 1000, seed); s.y += a * tremor(now / 1000, seed + 50);
+      }
+      let a;
+      if (phase === 'play') {
+        // crossing the outline changes the opacity rule; fade across that change instead of jumping
+        const target = ruleOpacity(p), inside = outlineContains(p.pos.x, p.pos.y);
+        if (p.wasInside !== undefined && inside !== p.wasInside && p.lastTarget !== undefined) p.fadeOff = (p.fadeOff || 0) + p.lastTarget - target;
+        p.wasInside = inside; p.lastTarget = target;
+        if (p.fadeOff) p.fadeOff *= CONFIG.boundaryFadeMs > 0 ? Math.exp(-dt / (CONFIG.boundaryFadeMs / 4)) : 0;
+        a = Math.min(Math.max(target + (p.fadeOff || 0), 0), 1);
+      } else if (phase === 'exploding') { // fade from solid logo to the opacity the rules give at its scattered spot
+        a = Math.min(Math.max(1 + (ruleOpacity(p) - 1) * (p.explodeE || 0), 0), 1);
+      } else a = 1; // intro, snapping: solid
+      return { p, s, a, held, ang: p.angle + (p.tilt || 0), sc: phase === 'exploding' ? (p.sc || 1) : 1 };
+    });
+    // shadows first so a resting piece's shadow never lands on top of another piece; the held piece (and its shadow) go over everything
+    if (s3) { if (!flight3d) Scene3D.render({ items, look, now, flat: phase === 'exploding' }); } // the 3D blocks (the throw draws itself)
+    else {
+      items.forEach(it => !it.held && pieceShadow(it));
+      items.forEach(it => !it.held && pieceDraw(it, look));
+      items.forEach(it => { if (it.held) { pieceShadow(it); pieceDraw(it, look); } });
+    }
+  }
+  if (s3) ctx = ctxTop; // dust and the cursor sit over the blocks
+  fragsDraw(dt, look);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  if (phase === 'intro' && CONFIG.introGapPx > 0 && !s3) { // clean, even cracks along the cuts (kept inside the logo's edge)
+    ctx.save(); ctx.clip(logoPath, 'evenodd');
+    ctx.strokeStyle = look.bg; ctx.lineWidth = scaled(CONFIG.introGapPx) * R; ctx.lineJoin = 'round'; ctx.lineCap = 'butt';
+    for (const c of CUTS) { ctx.beginPath(); c.forEach((q, i) => i ? ctx.lineTo(C.x + q.x * R, C.y + q.y * R) : ctx.moveTo(C.x + q.x * R, C.y + q.y * R)); ctx.stroke(); }
+    ctx.restore();
+  }
+
+  // words: big type, faded in and out (HTML on top of the canvas)
+  setClass(promptEl, 'hidden', phase !== 'intro');
+  setClass(endEl, 'hidden', !(phase === 'done' && now - phaseStart > 600));
+
+  if (vc && locked()) { // the drawn cursor while the real one is hidden
+    ctx.save(); ctx.translate(vc.x, vc.y);
+    ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, 16); ctx.lineTo(4, 12); ctx.lineTo(7, 19); ctx.lineTo(9.5, 18); ctx.lineTo(6.5, 11); ctx.lineTo(12, 11); ctx.closePath();
+    ctx.fillStyle = '#000'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.2; ctx.lineJoin = 'round'; ctx.fill(); ctx.stroke();
+    ctx.restore();
+  }
+  ctx = ctxMain;
+
+  if (CONFIG.showDebug) {
+    debugEl.textContent = phase === 'play' || phase === 'done'
+      ? pieces.map(p => `piece ${p.id + 1}: dist ${(distToSlot(p) * R).toFixed(0)}px  angle ${(p.angle * 180 / Math.PI).toFixed(0)}°  opacity ${(ruleOpacity(p) * 100).toFixed(0)}%  ${p.clicked ? 'CLICKED IN' : ''}`).join('\n')
+        + `\nsound: ${AUDIO.status}  (buffer ${AUDIO.bufferSize})`
+        + `\nlook: ${CONFIG.look} (T)   curved-edge line: ${CONFIG.circleOutlines ? 'on' : 'off'} (C)`
+        + `\nblack threshold ${(blackThreshold() * R).toFixed(1)}px   click in ${(scaled(CONFIG.clickInPx) * R).toFixed(1)}px   click out ${(scaled(CONFIG.clickOutPx) * R).toFixed(1)}px`
+      : '';
+  }
+  layersUpdate(dt);
+  metersUpdate(dt, now);
+  downbeatUpdate(now);
+  layer5Update(now);
+  shakeUpdate(now);
+  lastNow = now;
+  requestAnimationFrame(draw);
+}
+
+// ---- Input ----
+function pieceAt(x, y) {
+  const order = [...pieces].reverse();
+  for (const p of order) {
+    const s = toScreen(p.pos), dx = x - s.x, dy = y - s.y;
+    const c = Math.cos(-p.angle), sn = Math.sin(-p.angle);
+    const lx = dx * c - dy * sn, ly = dx * sn + dy * c;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    if (ctx.isPointInPath(p.shape, lx, ly)) return p;
+  }
+  return null;
+}
+
+canvas.addEventListener('pointerdown', e => {
+  if (phase === 'intro') {
+    const L = toLogo(e.clientX, e.clientY);
+    if (outlineContains(L.x, L.y)) { scatter(); pieces.forEach(p => { p.delay = Math.random() * CONFIG.explodeStaggerMs; p.explodeE = 0; p.spinDir = Math.random() < 0.5 ? -1 : 1; p.landed = false; p.air = 0; p.sc = 1; p.presses = null; }); flight3d = CONFIG.explode3D && use3D() && Scene3D.start(); burst('explode'); shockStart = performance.now(); phase = 'exploding'; phaseStart = performance.now(); startLock(e); layersStartAll(); playOneShot('explode'); shakeScreen(CONFIG.shakeExplodePx, CONFIG.shakeExplodeMs); }
+    return;
+  }
+  if (phase === 'done') { restart(); return; }
+  if (phase !== 'play') return;
+  if (!locked()) startLock(e); // lock was lost (Esc): take it back on the next click
+  const pt = pointer(e);
+  const p = pieceAt(pt.x, pt.y);
+  if (!p) return;
+  const L = toLogo(pt.x, pt.y);
+  drag = { piece: p, off: { x: p.pos.x - L.x, y: p.pos.y - L.y }, id: e.pointerId };
+  playOneShot('pickUp');
+  layerStart(p);
+  pieces.splice(pieces.indexOf(p), 1); pieces.push(p); // bring to front
+  try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+  canvas.style.cursor = 'grabbing';
+});
+
+canvas.addEventListener('pointerleave', () => { mouse = null; });
+canvas.addEventListener('pointermove', e => {
+  mouse = pointer(e);
+  if (vc && locked()) { // move the drawn cursor: normal speed, slowed while holding a piece
+    const sens = drag ? CONFIG.dragSensitivity : 1;
+    // Browsers can bundle several mouse moves into one event (Chrome does inside itch.io's frame,
+    // and only reports part of the bundle), so add up every move in the bundle.
+    const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
+    let mx = 0, my = 0;
+    for (const c of evs) { mx += c.movementX; my += c.movementY; }
+    if (!evs.length || (mx === 0 && my === 0)) { mx = e.movementX; my = e.movementY; }
+    vc.x = Math.min(Math.max(vc.x + mx * sens, 0), W);
+    vc.y = Math.min(Math.max(vc.y + my * sens, 0), H);
+  }
+  const pt = pointer(e);
+  if (drag && e.pointerId === drag.id) {
+    const p = drag.piece, L = toLogo(pt.x, pt.y);
+    const raw = { x: L.x + drag.off.x, y: L.y + drag.off.y }; // where the pointer would put it
+    const d = Math.hypot(raw.x - p.slot.x, raw.y - p.slot.y);
+    if (p.clicked && d > scaled(CONFIG.clickOutPx)) { p.clicked = false; p.armed = false; playOneShot('clickOut'); } // pulled past its spot
+    const save = p.pos; p.pos = raw; clampOnScreen(p); p.goal = p.pos; p.pos = save;
+  } else if (phase === 'play') {
+    canvas.style.cursor = pieceAt(pt.x, pt.y) ? 'grab' : 'default';
+  } else {
+    canvas.style.cursor = (phase === 'intro' && outlineContains(...Object.values(toLogo(e.clientX, e.clientY)))) || phase === 'done' ? 'pointer' : 'default';
+  }
+});
+
+function locked() { return document.pointerLockElement === canvas; }
+let vc = null; // the drawn cursor while the real one is hidden
+function pointer(e) { return vc && locked() ? vc : { x: e.clientX, y: e.clientY }; }
+function startLock(e) {
+  if (!(CONFIG.dragSensitivity > 0 && e.pointerType === 'mouse' && canvas.requestPointerLock)) return;
+  vc = { x: e.clientX, y: e.clientY };
+  try { const r = canvas.requestPointerLock(); if (r && r.catch) r.catch(() => {}); } catch (err) {} // if refused: normal cursor and dragging
+}
+function endLock() { if (locked()) document.exitPointerLock(); vc = null; } // real cursor reappears where the lock started
+document.addEventListener('pointerlockchange', () => { // Esc: let go of any piece, back to the normal cursor
+  if (!locked()) { if (drag) endDrag({ pointerId: drag.id }); vc = null; }
+});
+function endDrag(e) {
+  if (!drag || e.pointerId !== drag.id) return;
+  const p = drag.piece; drag = null;
+  if (!p.clicked) { layerStop(p); playOneShot('drop'); } // let go outside its spot: pop, and its layer stops
+  canvas.style.cursor = 'grab';
+  checkPlaced(p);
+}
+function checkPlaced(p) {
+  p.placed = p.clicked; // only counts in its own slot
+  if (phase === 'play' && pieces.every(q => q.placed)) {
+    const shuffled = [...pieces].sort(() => Math.random() - 0.5);
+    pieces.forEach(q => { q.snapFrom = { ...q.pos }; q.snapAngle = q.angle; q.delay = shuffled.indexOf(q) * CONFIG.stitchStaggerMs; q.gapE = undefined; });
+    phase = 'snapping'; phaseStart = performance.now();
+    endLock(); // logo is back together: hand back the real cursor
+    playOneShot('stitch');
+    musicEnd(phaseStart);
+  }
+}
+canvas.addEventListener('pointerup', endDrag);
+canvas.addEventListener('pointercancel', endDrag);
+
+function restart() {
+  layersStopAll();
+  pieces.forEach(p => { p.pos = { ...p.slot }; p.angle = 0; p.placed = false; p.clicked = false; p.goal = null; p.wasInside = undefined; p.lastTarget = undefined; p.fadeOff = 0; p.gapClips = makeGapClips(p, 1); p.gapE = undefined; p.vel = null; p.sv = null; p.prevPos = null; p.tilt = 0; p.tiltV = 0; p.lift = 0; p.vib = 0; p.presses = null; });
+  flight3d = false; window.Scene3D?.reset();
+  frags.length = 0; ghosts.length = 0; shockStart = null; seamStart = null; settleStart = null; buildGrid();
+  phase = 'intro';
+}
+
+window.addEventListener('keydown', e => { // T switches between the two looks, for comparing
+  if (e.key === 't' || e.key === 'T') { CONFIG.look = CONFIG.look === 'light' ? 'dark' : 'light'; document.body.style.background = LOOKS[CONFIG.look].bg; }
+  if (e.key === 'c' || e.key === 'C') CONFIG.circleOutlines = !CONFIG.circleOutlines;
+  if (e.key === 'b' || e.key === 'B') CONFIG.explode3D = !CONFIG.explode3D;
+  if (e.key === 'l' || e.key === 'L') { CONFIG.throwStyle = CONFIG.throwStyle === 'high' ? 'low' : 'high'; Object.assign(CONFIG, THROWS[CONFIG.throwStyle]); window.Scene3D?.reset(); } // re-plans the throw
+  updateKeys();
+});
+function updateKeys() { // the corner list of toggle keys
+  keysEl.innerHTML = `Look <b>T</b><br>Flight: ${CONFIG.explode3D ? '3D' : 'flat'} <b>B</b><br>Throw: ${CONFIG.throwStyle} <b>L</b>`;
+  promptEl.style.color = endEl.style.color = LOOKS[CONFIG.look].text; endEl.style.color = LOOKS[CONFIG.look].hint;
+}
+updateKeys();
+window.addEventListener('resize', resize);
+resize();
+requestAnimationFrame(draw);
+</script>
+<script type="module">import("./scene3d.js?v=" + Date.now());</script><!-- always the latest copy -->
+</body>
+</html>
