@@ -425,6 +425,7 @@ async function initAudio() {
     setVolume(AUDIO.volume);
     const missing = Object.keys(AUDIO.events).filter(k => AUDIO.events[k] && !AUDIO.desc[k]);
     AUDIO.status = missing.length ? 'loaded, missing: ' + missing.map(k => AUDIO.events[k]).join(', ') : 'ready';
+    playPending(); if (phase !== 'intro' && phase !== 'done') layersStartAll(); // clicked before it was ready: catch up
   } catch (e) { AUDIO.status = 'error: ' + (e.message || e); console.error(e); }
 }
 // the volume slider (top right): the whole mix, through FMOD's master bus; remembered on this browser
@@ -570,7 +571,16 @@ function drawGhosts(now, look, logoScale) {
     ctx.restore();
   }
 }
+// Browsers keep a page's audio off until the first click. FMOD switches it on from a "click" listener, which only fires
+// when the button comes back up: too late for the explosion, which plays on the press. So switch it on ourselves on the press.
+function unlockAudio() { try { const c = AUDIO.FMOD?.mContext; if (c && c.state !== 'running') c.resume(); } catch (e) {} }
+document.addEventListener('pointerdown', unlockAudio, true); // capture: before the game's own press handling
+document.addEventListener('keydown', unlockAudio, true);
+// Sounds asked for before FMOD has finished loading (a quick first click on the hosted page) wait, and play once it's ready if still recent
+AUDIO.pending = [];
+function playPending() { const now = performance.now(); for (const { key, at } of AUDIO.pending.splice(0)) if (now - at < 1500) playOneShot(key); }
 function playOneShot(key) {
+  if (!AUDIO.system) { AUDIO.pending.push({ key, at: performance.now() }); return; }
   const d = AUDIO.desc[key]; if (!d) return;
   const inst = d.createInstance(); inst.start(); inst.release(); // release: FMOD cleans up when it finishes
   AUDIO.system.update(); // send it to FMOD now instead of waiting for the next 20 ms tick
