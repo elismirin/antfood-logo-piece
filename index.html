@@ -94,6 +94,12 @@ const CONFIG = {
   pulseReleaseMs: 350,        // ...and shrinks back this slowly. (Was a steady pulse at a set bpm, last 17)
   pulseEaseInMs: 1500,        // grows gently from still to the full pulse
   introGap3dPx: 9,           // the same cracks with the 3D blocks: wider, since the blocks' sides fill in part of the gap
+  loopsStartAfterMs: 250,     // ...the four piece loops start (silent) this long after the first click
+  crackMs: 500,              // first click: the cracks open up from nothing to full width over this long (before that the logo is one flat shape) (2026-12-04, Eli)
+  crackTaper: 0.2,            // ...running out from the circle: this narrow at the circle (share of the width at the logo's edge)...
+  crackTipLength: 0.25,       // ...with a tapering tip this long at the front (share of the crack's length)...
+  crackVibratePx: 1.5,        // ...and from the click the whole logo vibrates this much (screen px), as the cracks form and on until the second click explodes it...
+  crackVibrateInMs: 250,      // ...fading in over this long
   introGapPx: 4,            // width of the cracks between pieces on the whole logo before it explodes (scaled with logo size). 0 = hairline seams
   darkenCurve: 3,            // how the pieces darken as they near the logo: 0 = even (straight line), bigger = stays light longer, then darkens faster and faster near the logo
   // Lifting a held piece (its shadow: see lightSlope etc. under Blocks)
@@ -157,6 +163,7 @@ const CONFIG = {
   blockLight: [-0.6, -0.6, 1], // light from the top left, above
   sunShare: 0.4,
   bounceLight: 0.5,           // light bounced back up off the ground (fills in sides facing away; 0 = none)
+  pocketRimPx: 2, rimFalloff: 1.5, // the pocket's lip catching the light (a look's `rim` sets how bright; dark look only for now): this wide, and how fast it fades on walls turned from the light (2026-12-04, Eli)
   wallLit: 0.95, wallDark: 0.62, // the pocket's walls, faked: this bright facing the light, this facing away (times the ground color)
   pocketFootPx: 6, pocketFootOpacity: 0.22, // soft darkening on the pocket's floor along the foot of its walls: this wide, this dark at the wall
   showGrid: false,            // the dot grid (off for now)              // how much of the light on the flat ground comes straight from the light (the rest is soft sky light). Faces turned toward the light come out brighter than faces turned away by this much; shadows on the light ground are about this dark too (keep shadow3d in the light look close to it)
@@ -172,6 +179,23 @@ const CONFIG = {
   snapMs: 150,                // all pieces in: the cracks stitch together quickly (was 1200, then 300, then 40)
   // Click into place: while dragging, a piece clicks into its exact spot and stays there
   clickInPx: 20,              // drag within this of its spot → clicks in
+  blockDepthPx: 3,            // another piece overlapping a piece's slot by more than this (px) is in the way: it can't click in (2026-12-04, Eli)
+  fallInOverlap: 0.75,         // ...or (resting at ground level) with at least this share of it over its slot...
+  fallInReach: 3, fallInMaxDeg: 25, fallInPullMs: 260, // (it's pulled in over this long, speeding up, then the thunk) // knocked or tumbled into the logo near its spot: clicks in within this many times the click-in distance, turned this little at most
+  slideOffMs: 180,            // (flat pieces only) let go on top of another piece with its middle off that piece: it slides off the edge over this long, then drops
+  stackFriction: 0.5,         // let go on top of another piece (3D): its fall is real physics. How grippy blocks are on each other and the ground...
+  stackBounce: 0.02,          // ...how bouncy (almost not: pieces resting on each other kept making tiny bounces, and a clatter each time. 2026-12-04, Eli)...
+  jostleMinStrength: 0.8, jostleSpeed: 0.45, jostleGapMs: 450, // (was 0.5 / 0.6 / no gap: tracks with steady noisy texture kept them hopping. 2026-12-04, Eli) // the piece in hand's music buzz doesn't shake what sits on it; only its track's loud hits (this strong, 0..1) knock it, up to this hard (m/s)
+  pickUprightMs: 220,         // picked up while lying tipped or upside down: it turns upright in the hand over this long
+  holdClearance: 0.6,         // held over other pieces, it floats this many block-thicknesses above them
+  stackClatterVolume: 0.5, stackClatterMinSpeed: 0.3, stackClatterFullSpeed: 1.2, // ...its knocks play the clatter, for knocks at least this hard (m/s), louder the harder: full (this loud vs the throw) from this hard on
+  stackClatterGapMs: 150,     // ...and no more often than this per piece
+  stackDamping: 0.3, stackSpinDamping: 0.4, // ...and they settle (more damping: they never quite came to rest)
+  liveHandMaxSpeed: 0.5, liveHandMaxSpin: 4, // picking up a piece with others on it: it pushes them no faster than this (m/s, radians/s)...
+  liveMaxSpeed: 0.9, liveMaxSpin: 8, liveMaxUp: 0.8, // (and upward no faster than liveMaxUp, m/s) // ...and nothing it knocks flies faster than this (2026-12-04, Eli: "flings the piece that was ontop off at wayy to high a speed")
+  physSimplifyPx: 2,          // ...and their rough crack edges smoothed to within this (px)
+  physArcStep: 0.35,          // the pieces' real shapes in the drop/carry physics: the curve round the circle in steps this big (radians); fewer = faster
+  dropCarry: 0.3, dropMaxSpeed: 0.5, // ...and how much of the way it was moving it keeps, up to this fast (m/s) (2026-12-04, Eli)
   clickOutPx: 50,             // keep dragging past this → unclicks and follows the pointer again
   clickMoveMs: 90,            // how fast it slides into its spot
   // Weight: the piece lags behind the pointer and catches up gradually
@@ -392,15 +416,19 @@ const AUDIO = {
   bankDir: 'LogoPiecesAudio/Build/Desktop/',
   banks: ['Master.bank', 'Master.strings.bank'],
   events: {
-    explode: 'event:/explosion', // the explosion click
+    crack: 'event:/cracks',    // first click: the cracks open up (2026-12-04, Eli)
+    vibrate: 'event:/vibrate',             // ...and the logo trembles: a loop, from the first click (as the cracks form) until the explosion 
+    explode: 'event:/explosion', // second click: the explosion
     pickUp: 'event:/PickUp_1', // plays when any piece is grabbed
-    clickIn: 'event:/ReleaseInLogo', // a piece clicks into its spot
-    clickOut: null,            // a piece unclicks from its spot (path to come from Eli)
+    clickIn: 'event:/ReleaseInLogo', // dragged over its spot: it clicks into place there, still hovering above it (2026-12-04, Eli)
+    dropIn: 'event:/drop_inPlace',              // let go while hovering over its spot: it drops down into it 
+    clickOut: null,            // a piece unclicks from its spot 
     drop: 'event:/drop pop',   // a piece is let go outside its spot
     clatter: 'event:/clatter', // a piece hits the ground in the throw. Parameter `contact`: Face / Edge / Corner
     scrape: null,              // off for now (2026-12-04, Eli: the pieces mostly bounce, hardly slide). Was 'event:/Scrape': a piece sliding along the ground (looping, one per piece). Parameter `Speed` 0-1
-    stitch: null,              // the last piece goes in and the cracks stitch together (path to come from Eli)
-    layer5: null,              // the fifth layer: comes in on the next measure after the logo is complete (path to come from Eli)
+    stitch: 'event:/zip_end',  // the last piece goes in and the cracks stitch together (2026-12-04, Eli)
+    ending: 'event:/ending fade', // the ending layer: in for the final layer's last 4 bars, then fades out over 8 (2026-12-04, Eli)
+    layer5: 'event:/final layer', // the final layer: when the logo zips up, from its top with the loops back at bar 1; plays once (2026-12-04, Eli)
     layer1: 'event:/top left',        // top-left piece's loop (piece 1)
     layer2: 'event:/top right',       // top-right piece's loop (piece 2)
     layer3: 'event:/BottomRightLoop', // lower-right piece's loop (piece 3)
@@ -411,10 +439,14 @@ const AUDIO = {
   // letting go outside its spot fades it out. A clicked-in piece's layer keeps playing.
   layerFadeInMs: 100,
   bpm: 136, beatsPerMeasure: 4, // the loops' tempo and meter, for starting the fifth layer on the next measure
+  layer5FadeInMs: 3000,    // how long the final layer takes to fade in (it comes in where the loops have got to, and ends where its 16 bars end. 2026-12-04, Eli)
+  endingInBars: 4,         // the ending layer comes in from its top for the final layer's last this-many bars, fading in over them...
+  endingOutBars: 8,        // ...then, once everything else stops, fades out over this many bars (2026-12-04, Eli)
+  endingLeadMs: 25,        // start the ending fade (and stop the final layer) this much early, to land on the beat
   layer5Id: 4,             // the fifth layer's slot alongside the four piece loops
   layerFadeOutMs: 300,     // piece index → its looping layer. Plays while held; keeps playing if it's clicked in when let go
   downbeatLayer: 2,  // the bass loop (BottomRightLoop, lower-right piece): a ghost on the 1 of every measure, whatever the audio level. null = off
-  bufferSize: 512, // samples per block (2 blocks). 512 ≈ 21 ms delay, 1024 ≈ 43 ms, 2048 ≈ 85 ms
+  bufferSize: 1024, // samples per block (2 blocks). 512 ≈ 21 ms delay, 1024 ≈ 43 ms, 2048 ≈ 85 ms. (Was 512: busy frames, like the explosion, could run past it and the sound buzzed. 2026-12-04, Eli)
   clatterQuiet: 0.35,      // clatter volume for the softest hit (the hardest is full), so soft taps sit back
   clatterFullSpeed: 3,     // ...full volume from a hit this hard (m/s)
   scrapeFullSpeed: 1.5,    // Scrape's Speed = 1 at this sliding speed (m/s); slides peak around 0.5-1.2
@@ -428,6 +460,7 @@ async function initAudio() {
     const sys = FMOD.Studio_System_Create(), core = sys.getCoreSystem();
     core.setDSPBufferSize(AUDIO.bufferSize, 2); // smaller = less delay, but too small can crackle
     core.setSoftwareFormat(48000, FMOD.SPEAKERMODE_STEREO, 0);
+    try { core.setStreamBufferSize(256 * 1024, FMOD.TIMEUNIT_RAWBYTES); } catch (e) {} // more for any streaming sound to play from (a starved stream repeats a sliver: buzzing)
     sys.initialize(1024, FMOD.STUDIO_INIT_NORMAL, FMOD.INIT_NORMAL, null);
     document.addEventListener('visibilitychange', () => document.hidden ? core.mixerSuspend() : core.mixerResume());
     for (const b of AUDIO.banks) { // no-store: always get the latest build
@@ -471,41 +504,81 @@ function layersStartAll() { // at the explosion: start every loop at zero volume
   AUDIO.system.update();
 }
 function layersStopAll() {
-  layer5At = null; layer5Start = null;
+  layer5At = null; layer5Start = null; finalRun = null; layerFadeOut.all = 0;
+  if (endingRun) { try { endingRun.inst.stop(AUDIO.FMOD.STUDIO_STOP_IMMEDIATE); endingRun.inst.release(); } catch (e) {} endingRun = null; }
   for (const id of Object.keys(layerInst)) { layerInst[id].stop(AUDIO.FMOD.STUDIO_STOP_IMMEDIATE); layerInst[id].release(); delete layerInst[id]; delete meter[id]; }
 }
+const layerFadeIn = {}, layerFadeOut = {}; // a different fade for some layers (the final one) / for all at the very end
 function layerStart(p) { layersStartAll(); layerWant[p.id] = 1; } // fade its layer in
 function layerStop(p) { layerWant[p.id] = 0; }                    // fade its layer out
 function layersUpdate(dt) { // called every frame: move each layer's volume toward where it should be
   for (const id of Object.keys(layerInst)) {
     const want = layerWant[id], v = layerVol[id];
     if (v === want) continue;
-    const step = dt / (want > v ? AUDIO.layerFadeInMs : AUDIO.layerFadeOutMs);
+    const step = dt / (want > v ? (layerFadeIn[id] || AUDIO.layerFadeInMs) : (layerFadeOut.all || AUDIO.layerFadeOutMs));
     layerVol[id] = want > v ? Math.min(v + step, want) : Math.max(v - step, want);
     layerInst[id].setVolume(layerVol[id]);
   }
 }
-// ---- The ending: all pieces in → the four loops go silent, then the fifth layer comes in on the next measure ----
-// The four loops keep running silently, so their timeline still marks where the measures fall.
-let layer5At = null; // when (performance.now time) the fifth layer should start
+// ---- The ending (2026-12-04, Eli): all pieces in → the four loops keep playing; the final layer comes in where they've got to, in time, fading in slowly.
+// It ends where its 16 bars end (in with 4 bars to go: 4 bars); the ending fade starts on bar 8 (or the next bar line, if it came in later); all fade out together at its end ----
+let layer5At = null; // when (performance.now time) the final layer should start
 let layer5Start = null; // when it actually started (the finished logo only pulses from then on)
+let finalRun = null; // { inst, len, lastPos, ending: played?, done }
+let endingRun = null; // the ending layer: { inst, vol, from, to, t0, ms }
+function endingStart(inMs) { // from its top, fading in over inMs
+  const d = AUDIO.desc.ending; if (!AUDIO.system || !d) return;
+  try { const inst = d.createInstance(); inst.setVolume(0); inst.start(); AUDIO.system.update(); endingRun = { inst, vol: 0, from: 0, to: 1, t0: performance.now(), ms: inMs }; } catch (e) {}
+}
+function endingOut() { // everything else has stopped: full now, then fading out over endingOutBars
+  if (!endingRun) return; const measure = AUDIO.beatsPerMeasure * 60000 / AUDIO.bpm;
+  endingRun.from = 1; endingRun.to = 0; endingRun.t0 = performance.now(); endingRun.ms = AUDIO.endingOutBars * measure; endingRun.out = true;
+}
+function endingUpdate(now) {
+  if (!endingRun) return;
+  const u = Math.min((now - endingRun.t0) / endingRun.ms, 1), v = endingRun.from + (endingRun.to - endingRun.from) * u;
+  try { endingRun.inst.setVolume(v); } catch (e) {}
+  if (endingRun.out && u >= 1) { // faded to nothing: it stops (no more looping) (Eli: "i want the loop to end after the vlume hits 0")
+    try { endingRun.inst.stop(AUDIO.FMOD.STUDIO_STOP_IMMEDIATE); endingRun.inst.release(); } catch (e) {} endingRun = null; }
+}
+function timelinePos(inst) { // where an event instance is, ms
+  try { const v = inst.getTimelinePosition(); return typeof v === 'number' ? v : null; } catch (e) { return null; }
+}
 function musicEnd(now) {
-  for (const id of Object.keys(layerInst)) { layerWant[id] = 0; layerVol[id] = 0; layerInst[id].setVolume(0); } // stop right away
-  const measure = AUDIO.beatsPerMeasure * 60000 / AUDIO.bpm;
-  let pos = null; // where the loops are, in ms
-  const first = layerInst[0] || Object.values(layerInst)[0];
-  if (first) { try { const v = first.getTimelinePosition(); if (typeof v === 'number' && v > 0) pos = v; } catch (e) {} }
-  if (pos === null) { layer5At = now; return; } // no music running: nothing to line up with
-  let wait = Math.ceil(pos / measure) * measure - pos;
-  if (wait < 60) wait += measure; // too close to catch: the one after
-  layer5At = now + wait;
+  for (const id of Object.keys(layerInst)) layerWant[id] = 1; // every track plays
+  layer5At = now;
 }
 function layer5Update(now) {
+  if (finalRun && !finalRun.done) { // its last bar: the ending fade; its end: everything stops but that
+    const pos = timelinePos(finalRun.inst);
+    if (pos !== null) {
+      const measure = AUDIO.beatsPerMeasure * 60000 / AUDIO.bpm, lead = AUDIO.endingLeadMs;
+      // the ending layer: in from its top on the 1 of the final layer's last endingInBars bars (or the next bar line, if it came in later),
+      // fading in over them; full when everything else stops; then fading out over endingOutBars (2026-12-04, Eli)
+      const endAt = Math.max((Math.round(finalRun.len / measure) - AUDIO.endingInBars) * measure, Math.ceil((finalRun.startPos + 1) / measure) * measure);
+      if (!finalRun.ending && pos >= endAt - lead) { finalRun.ending = true; endingStart(Math.max(finalRun.len - endAt, measure)); }
+      const wrapped = pos < finalRun.lastPos - 1000 && finalRun.lastPos > finalRun.len - 2 * measure; // (looped back to the top: only counts from near its end)
+      if (pos >= finalRun.len - lead || wrapped) {
+        if (!finalRun.ending) { finalRun.ending = true; endingStart(1); }
+        endingOut();
+        finalRun.done = true;
+        // all five (the loops and the final layer) just stop, together, as its 16 bars end (2026-12-04, Eli: "dont fade them out just have them stop")
+        for (const id of Object.keys(layerInst)) { try { layerInst[id].setVolume(0); layerVol[id] = 0; layerWant[id] = 0; } catch (e) {} }
+        try { finalRun.inst.stop(AUDIO.FMOD.STUDIO_STOP_IMMEDIATE); } catch (e) {}
+      }
+      finalRun.lastPos = pos;
+    }
+  }
   if (layer5At === null || now < layer5At) return;
   layer5At = null;
   const d = AUDIO.desc.layer5; if (!d) return; // not made yet
-  const inst = d.createInstance(); inst.setVolume(1); inst.start(); AUDIO.system.update();
-  const id = AUDIO.layer5Id; layerInst[id] = inst; layerVol[id] = 1; layerWant[id] = 1; // the pulse and ghosts follow it
+  // the loops carry on; the final layer comes in where they've got to, in time with them, fading in slowly, and ends wherever its 16 bars end
+  const first = layerInst[0] || Object.values(layerInst)[0], startPos = first ? (timelinePos(first) || 0) : 0;
+  const inst = d.createInstance(); inst.setVolume(0); inst.start(); if (startPos > 0) inst.setTimelinePosition(Math.round(startPos));
+  AUDIO.system.update();
+  const o = {}; let len = null; try { const r = d.getLength(o); len = typeof r === 'number' ? r : o.val; } catch (e) {}
+  const id = AUDIO.layer5Id; layerInst[id] = inst; layerVol[id] = 0; layerWant[id] = 1; layerFadeIn[id] = AUDIO.layer5FadeInMs; // the pulse and ghosts follow it
+  finalRun = len ? { inst, len, startPos, lastPos: startPos, ending: false, done: false } : null;
   layer5Start = now;
 }
 // ---- Listening to the music: FMOD reports each loop's level as it plays ----
@@ -547,8 +620,8 @@ const downbeat = { measure: null };
 function downbeatUpdate(now) {
   const id = AUDIO.downbeatLayer, inst = id === null || id === undefined ? null : layerInst[id];
   if (!inst) { downbeat.measure = null; return; }
-  let pos; try { pos = inst.getTimelinePosition(); } catch (e) { return; }
-  if (typeof pos !== 'number' || pos <= 0) return;
+  const pos = timelinePos(inst);
+  if (pos === null || pos <= 0) return;
   const len = AUDIO.beatsPerMeasure * 60000 / AUDIO.bpm, m = Math.floor(pos / len);
   if (downbeat.measure !== null && m !== downbeat.measure && pos - m * len < 150) { // just crossed onto a 1 (not caught late)
     const mt = meter[id]; if (mt) { mt.hit = 1; mt.lastHit = now; } // full vibration kick; the loudness test skips this hit
@@ -561,6 +634,8 @@ const ghosts = [];
 function onHit(id, now, strength = 1) {
   if (phase === 'play') {
     const p = pieces.find(q => q.id === id);
+    // a loud hit on the piece in hand's track: whatever sits on it gets knocked, in time with the music (2026-12-04, Eli)
+    if (p && drag?.piece === p && p.vib > 0.5 && strength >= CONFIG.jostleMinStrength && now - (p.lastJostle || 0) >= CONFIG.jostleGapMs && use3D()) { p.lastJostle = now; Scene3D.jostle?.(strength); }
     if (p && p.vib > 0.5) ghosts.push({ piece: p, start: now, strength, pos: { ...p.pos }, angle: p.angle, light: p.clicked }); // light once locked in; flat gray while dragged // stays where the hit happened
   } else if (phase === 'done' && (layerVol[id] || 0) > 0.5) {
     if (!ghosts.some(g => !g.piece && now - g.start < CONFIG.hitGapMs)) ghosts.push({ piece: null, start: now, strength, light: true }); // the whole logo
@@ -623,6 +698,15 @@ window.scrapeAt = (id, slideSpeed) => { // each frame of the throw: how fast thi
 };
 function stopScrape(id) { const sc = scrapes[id]; if (!sc) return; delete scrapes[id]; try { sc.inst.stop(AUDIO.FMOD.STUDIO_STOP_ALLOWFADEOUT); sc.inst.release(); } catch (e) {} }
 setInterval(() => { const now = performance.now(); for (const id in scrapes) if (now - scrapes[id].seen > 150) stopScrape(id); }, 100); // the throw got cut short (a piece grabbed, a restart): stop its slide
+let vibrateInst = null; // the trembling loop before the explosion
+function vibrateSound(on) {
+  if (on && !vibrateInst) { const d = AUDIO.system && AUDIO.desc.vibrate; if (!d) return; try { vibrateInst = d.createInstance(); vibrateInst.start(); AUDIO.system.update(); } catch (e) { vibrateInst = null; } }
+  if (!on && vibrateInst) { try { vibrateInst.stop(AUDIO.FMOD.STUDIO_STOP_IMMEDIATE); vibrateInst.release(); AUDIO.system.update(); } catch (e) {} vibrateInst = null; }
+}
+function playOneShotAt(key, ms) { // a one-shot, started ms into itself (to catch up with what's on screen)
+  const d = AUDIO.desc[key]; if (!AUDIO.system || !d) return;
+  try { const inst = d.createInstance(); inst.start(); if (ms > 20) inst.setTimelinePosition(Math.round(ms)); inst.release(); AUDIO.system.update(); } catch (e) {}
+}
 function playOneShot(key) {
   if (!AUDIO.system) { AUDIO.pending.push({ key, at: performance.now() }); return; }
   const d = AUDIO.desc[key]; if (!d) return;
@@ -638,7 +722,13 @@ let ctx = ctxMain; // drawing goes here; switched to ctxTop for things that sit 
 const use3D = () => !!window.Scene3D?.ok;
 const debugEl = document.getElementById('debug'), promptEl = document.getElementById('prompt'), endEl = document.getElementById('endnote'), keysEl = document.getElementById('keys');
 let W, H, dpr, R, C, logoPath, logoOutside; // screen size, logo radius px, logo center, whole-logo shape
-let phase = 'intro'; // intro | exploding | play | snapping | done
+let phase = 'intro'; // intro | cracking | exploding | play | snapping | done
+let crackStart = null; // when the cracks started opening (the click)
+let crackSoundOn = false; // the crack sound has started (it may join a moment late, skipped ahead to where the cracks are)
+function audioLive() { // can a sound start right now? (the sound engine is ready, and the browser's audio has woken up: it only does on the first click)
+  try { const c = AUDIO.FMOD?.mContext; return !!(AUDIO.system && c && c.state === 'running'); } catch (e) { return true; }
+}
+const crackK = () => phase === 'intro' ? 0 : phase === 'cracking' ? (crackStart === null ? 0 : Math.min((performance.now() - crackStart) / CONFIG.crackMs, 1)) : 1; // how open the cracks are: 0 shut (one flat logo), 1 full
 let phaseStart = 0;
 let drag = null;
 let lastNow = 0;
@@ -709,6 +799,67 @@ function clampOnScreen(p) { // on screen (inside the screen wall, in 3D)
   p.pos = toLogo(x, y);
 }
 
+// ---- Pieces are solid (2026-12-04, Eli): a held piece floats over the others, but let go on top of one it doesn't sink into it.
+// Its middle over the other piece: it rests on top. Otherwise: it slides off the edge, then drops ----
+function piecePts(p) { // the outline in logo units, placed and turned
+  if (!p._lp) {
+    p._lp = [];
+    for (const q of p.outline) {
+      if (!q.arc) { p._lp.push({ x: q.x, y: q.y }); continue; }
+      let sw = q.a2 - q.a1; if (q.ccw) { while (sw > 0) sw -= 2 * Math.PI; } else { while (sw < 0) sw += 2 * Math.PI; }
+      const n = Math.max(6, Math.ceil(Math.abs(sw) / 0.1));
+      for (let i = 1; i < n; i++) { const a = q.a1 + sw * i / n; p._lp.push({ x: p.hole.x + CIRCLE.r * Math.cos(a), y: p.hole.y + CIRCLE.r * Math.sin(a) }); }
+    }
+  }
+  const c = Math.cos(p.angle), s = Math.sin(p.angle);
+  return p._lp.map(q => ({ x: p.pos.x + q.x * c - q.y * s, y: p.pos.y + q.x * s + q.y * c }));
+}
+function sepVec(A, B) { // the smallest move of shape B that takes it off shape A (logo units), or null if they don't overlap
+  let best = null, bl = 0;
+  const near = (v, Q) => { let d = Infinity, cx = 0, cy = 0; for (let i = 0; i < Q.length; i++) { const a = Q[i], b = Q[(i + 1) % Q.length], dx = b.x - a.x, dy = b.y - a.y, L = dx * dx + dy * dy || 1, t = Math.min(Math.max(((v.x - a.x) * dx + (v.y - a.y) * dy) / L, 0), 1), x = a.x + dx * t, y = a.y + dy * t, e = Math.hypot(v.x - x, v.y - y); if (e < d) { d = e; cx = x; cy = y; } } return { x: cx, y: cy, d }; };
+  for (const v of B) if (inPoly(A, v.x, v.y)) { const c = near(v, A); if (c.d > bl) { bl = c.d; best = { x: c.x - v.x, y: c.y - v.y }; } } // B's corner inside A: out to A's edge
+  for (const v of A) if (inPoly(B, v.x, v.y)) { const c = near(v, B); if (c.d > bl) { bl = c.d; best = { x: v.x - c.x, y: v.y - c.y }; } } // A's corner inside B: B moves the other way
+  return best;
+}
+function piecePtsAt(p, pos, ang) { const sp = p.pos, sa = p.angle; p.pos = pos; p.angle = ang; const r = piecePts(p); p.pos = sp; p.angle = sa; return r; }
+// another piece in the way of p's slot (lying in it, on it, or leaning into it): p can't click in until it's moved (2026-12-04, Eli)
+function slotOverlap(p) { // how much of the piece (seen from above) lies over its own slot, 0..1
+  const P = piecePts(p), S = piecePtsAt(p, p.slot, 0); let n = 0, k = 0;
+  const xs = P.map(q => q.x), ys = P.map(q => q.y), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys), N = 24;
+  for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) { const x = x0 + (x1 - x0) * (i + 0.5) / N, y = y0 + (y1 - y0) * (j + 0.5) / N; if (!inPoly(P, x, y)) continue; n++; if (inPoly(S, x, y)) k++; }
+  return n ? k / n : 0;
+}
+function slotBlocked(p) {
+  const S = piecePtsAt(p, p.slot, 0);
+  return pieces.some(q => { if (q === p || q.clicked || drag?.piece === q || Math.hypot(q.pos.x - p.slot.x, q.pos.y - p.slot.y) > q.bound + p.bound) return false;
+    const v = sepVec(S, piecePts(q)); return !!v && Math.hypot(v.x, v.y) * R > CONFIG.blockDepthPx; });
+}
+const onGround = q => drag?.piece !== q && !q.clicked && phase === 'play'; // loose, lying out on the ground
+const ridingOnHand = p => { const b = Scene3D._debug().blocks[p.id]; return !!(b && b.liveBody && !b.liveOff); }; // on the piece in hand (once off it, the hand floats over it like any other)
+const blockDropping = p => { const b = Scene3D._debug().blocks[p.id]; return !!(b && (b.drop || b.liveBody)); };
+function stackLevels() { // how many blocks up each loose piece sits (0: on the ground). Later in the list = on top
+  const h = drag?.piece; // the held piece floats clear of whatever it's over (so letting go drops it onto them: a real knock)
+  if (h) { h.holdLevel = 0; if (!h.clicked) { const P = piecePts(h); pieces.forEach(q => { if (q !== h && onGround(q) && !(use3D() && ridingOnHand(q)) && Math.hypot(q.pos.x - h.pos.x, q.pos.y - h.pos.y) < q.bound + h.bound && sepVec(piecePts(q), P)) h.holdLevel = Math.max(h.holdLevel, (q.base || 0) + 1); }); } }
+  pieces.forEach((p, i) => {
+    p.base = 0; if (!onGround(p) || (use3D() && Scene3D.dropPose && blockDropping(p))) return;
+    const P = piecePts(p);
+    for (let j = 0; j < i; j++) { const q = pieces[j]; if (onGround(q) && (q.base || 0) + 1 > p.base && Math.hypot(q.pos.x - p.pos.x, q.pos.y - p.pos.y) < q.bound + p.bound && sepVec(piecePts(q), P)) p.base = (q.base || 0) + 1; }
+  });
+}
+function slideOff(p) { // let go: on another piece with its middle off it, it slides clear (else it stays: resting on top, or on the ground)
+  const others = pieces.filter(q => q !== p && onGround(q) && Math.hypot(q.pos.x - p.pos.x, q.pos.y - p.pos.y) < q.bound + p.bound);
+  if (others.some(q => inPoly(piecePts(q), p.pos.x, p.pos.y))) return; // its middle is over one: it rests on top
+  const from = { ...p.pos }; let moved = false;
+  for (let k = 0; k < 12; k++) {
+    let any = false;
+    for (const q of others) { const v = sepVec(piecePts(q), piecePts(p)); if (v) { const L = Math.hypot(v.x, v.y) || 1, m = 0.01 / L + 1; p.pos = { x: p.pos.x + v.x * m, y: p.pos.y + v.y * m }; p.angle = ruleAngle(p); any = moved = true; } }
+    if (!any) break;
+  }
+  clampOnScreen(p);
+  const to = { ...p.pos }; p.pos = from; p.angle = ruleAngle(p);
+  if (moved) { p.slideOff = { from, to, t0: performance.now() }; p.goal = { ...to }; }
+}
+
 // ---- Scatter: on screen, off the outline, not overlapping, min distance from slot ----
 function scatter() {
   const placedSoFar = [];
@@ -738,7 +889,8 @@ function scatter() {
 
 // ---- Spec rules ----
 // Rotation: angle away from correct = start angle × (current distance ÷ start distance)
-function ruleAngle(p) { return p.startAngle * (distToSlot(p) / p.startDist); }
+// (never more than half a turn off: after the pieces had been knocked about, one could spin round several times on its way in. 2026-12-04, Eli)
+function ruleAngle(p) { return Math.max(-Math.PI, Math.min(Math.PI, p.startAngle * (distToSlot(p) / p.startDist))); }
 
 // Opacity: 0% at screen edge → ~75% at the outline (driven by distance to the outline);
 // inside the outline (center): 85% rising to 90% as it nears its own slot, then 100% only within the strict black threshold.
@@ -778,7 +930,7 @@ const LOOKS = {
            structTop: '#ecebe5', structSide: '#f7f6f2', pieceSide: '#b0b0b0', shadow3d: 0.18, pocketFloor: [0, 0, 0, 0.05] }, // structSide: the pocket's walls are the ground (same color, lit by angle); pocketFloor: tint over the pocket's floor (it gets less sky) // 3D: the walls and logo frame (top, sides), the blocks' sides, shadow strength
   dark:  { bg: '#000', ink: '242,242,242', line: '#f2f2f2', hint: '#777', text: '#f2f2f2',         // light (#F2F2F2, the logo's gray) pieces on black
            ghostA: '255,0,110', ghostB: '0,170,255', ghostBlend: 'screen', dotLit: 0,
-           structTop: '#151515', structSide: '#4a4a4a', pieceSide: '#bdbdbd', shadow3d: 0.5, pocketFloor: [255, 255, 255, 0.04] }, // dotLit 0: pushed dots don't brighten (looked like a spotlight)
+           structTop: '#151515', structSide: '#ffffff', wallShade: [0.42, 0.04], rim: 0.7, pieceSide: '#bdbdbd', shadow3d: 0.5, pocketFloor: [255, 255, 255, 0.04] }, // dotLit 0: pushed dots don't brighten (looked like a spotlight)
 };
 function ease(t) { return 1 - Math.pow(1 - t, 3); }
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -1095,7 +1247,7 @@ function pieceDraw(it, look) {
   ctx.globalAlpha = a;
   ctx.fillStyle = `rgb(${look.ink})`; ctx.fill(p.shape);
   ctx.globalAlpha = 1;
-  if (phase !== 'intro' && CONFIG.pieceOutlines) {
+  if (phase !== 'intro' && phase !== 'cracking' && CONFIG.pieceOutlines) {
     ctx.strokeStyle = look.line; ctx.lineWidth = 1.5; ctx.lineJoin = 'round';
     if (CONFIG.circleOutlines) ctx.stroke(p.shape); // one line all the way round, following the curve
     else { ctx.save(); ctx.clip(p.outsideHole, 'evenodd'); ctx.stroke(p.path); ctx.restore(); } // no line on the curved edge
@@ -1105,6 +1257,13 @@ function pieceDraw(it, look) {
 function setClass(el, cls, on) { if (el.classList.contains(cls) !== on) el.classList.toggle(cls, on); }
 
 function draw(now) {
+  // the cracks start the instant you click; if the browser's audio is still waking up (it only does on the first click), the crack sound joins
+  // as soon as it can, skipped ahead to where the cracks have got to, so they stay together (2026-12-04, Eli: waiting was "really unsatisfying")
+  if (phase === 'cracking' && !crackSoundOn && audioLive()) { crackSoundOn = true; playOneShotAt('crack', performance.now() - crackStart); }
+  if (phase === 'cracking' && crackSoundOn) vibrateSound(true); // the trembling sound too
+  // the four piece loops start (silent) a moment after the first click, not at the explosion: starting them all at once with the explosion
+  // overloaded the audio for a moment, which buzzed (2026-12-04, Eli)
+  if (phase === 'cracking' && crackSoundOn && performance.now() - crackStart > CONFIG.loopsStartAfterMs) layersStartAll();
   const look = LOOKS[CONFIG.look];
   const dt = Math.min(now - (lastNow || now), 100);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.globalAlpha = 1;
@@ -1114,7 +1273,7 @@ function draw(now) {
   const s3 = use3D();
   ctxTop.setTransform(1, 0, 0, 1, 0, 0); ctxTop.clearRect(0, 0, topCanvas.width, topCanvas.height); ctxTop.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-  if (phase !== 'intro' && phase !== 'done' && !s3) { // (in 3D the logo is a raised frame instead)
+  if (phase !== 'intro' && phase !== 'cracking' && phase !== 'done' && !s3) { // (in 3D the logo is a raised frame instead)
     // the logo in the center: faint interior (circle left see-through), then its outline: trapezoid + circle
     ctx.fillStyle = `rgba(${look.ink},${CONFIG.logoFillOpacity})`; ctx.fill(logoPath, 'evenodd');
     if (CONFIG.logoInnerShadowOpacity > 0) { // inner shadow: everything outside the logo casts a soft shadow, and only the part inside the logo shows
@@ -1161,9 +1320,32 @@ function draw(now) {
   } else if (phase === 'play') {
     pieces.forEach(p => {
       const held = drag?.piece === p;
+      const dp = !held && use3D() && Scene3D.dropPose?.(p);
+      if (dp) { // falling onto the others (real physics), or leaning where it landed: the 3D says where it is
+        let a = dp.angle; while (a - p.angle > Math.PI) a -= 2 * Math.PI; while (a - p.angle < -Math.PI) a += 2 * Math.PI;
+        p.pos = dp.pos; p.angle = a; p.goal = { ...p.pos }; p.vel = null;
+        // at rest: the turn rule starts fresh from here (the shortest way back to upright, from where it lies) for when it's picked up
+        if (dp.done) { a = Math.atan2(Math.sin(a), Math.cos(a)); p.angle = a; p.startAngle = a; p.startDist = Math.max(distToSlot(p), 0.05); }
+        // knocked, tumbled or left near its own spot, partly sunk into the logo or with most of it over its slot, roughly lined up, nothing in the way:
+        // it's pulled in the moment that's true (not waiting for anything to settle or be let go), with a clatter, then the thunk (2026-12-04, Eli)
+        const Tk = CONFIG.blockThick * R, an = Math.atan2(Math.sin(a), Math.cos(a));
+        if (dp.z < Tk * 0.6 && dp.up > 0.8 && distToSlot(p) <= scaled(CONFIG.clickInPx) * CONFIG.fallInReach && Math.abs(an) <= CONFIG.fallInMaxDeg * Math.PI / 180
+            && (dp.z < Tk * 0.4 || slotOverlap(p) >= CONFIG.fallInOverlap) && !slotBlocked(p)) {
+          Scene3D.seat?.(p, CONFIG.fallInPullMs);
+          p.clicked = true; p.armed = false; p.pos = { ...p.slot }; p.angle = 0; p.goal = { ...p.slot }; p.vel = null; layerStart(p); checkPlaced(p);
+          window.clatterHit?.(1, 1, 0, CONFIG.stackClatterVolume);
+          setTimeout(() => { playOneShot('dropIn'); shakeScreen(CONFIG.shakeClickInPx, CONFIG.shakeClickInMs); }, CONFIG.fallInPullMs);
+          return;
+        }
+        trackVelocity(p, dt); return;
+      }
       if (p.goal) {
         if (p.clicked) springTo(p, p.slot, dt, CONFIG.clickSpringHz, CONFIG.clickSpringDamping); // clicked in: springs into its spot
-        else { // heavy: ease toward where the pointer is pulling it
+        else if (p.slideOff) { // let go half on another piece: slides off its edge
+          const so = p.slideOff, t = Math.min((now - so.t0) / CONFIG.slideOffMs, 1), e = 1 - Math.pow(1 - t, 2);
+          p.pos = { x: so.from.x + (so.to.x - so.from.x) * e, y: so.from.y + (so.to.y - so.from.y) * e };
+          if (t >= 1) { p.slideOff = null; p.goal = { ...p.pos }; }
+        } else { // heavy: ease toward where the pointer is pulling it
           p.vel = null;
           const tau = CONFIG.dragLagMs / 4, k = tau > 0 ? 1 - Math.exp(-dt / tau) : 1;
           let mx = (p.goal.x - p.pos.x) * k, my = (p.goal.y - p.pos.y) * k;
@@ -1173,8 +1355,10 @@ function draw(now) {
         }
         // clicks in when the piece itself (not the pointer) reaches its spot, even while coasting after release
         if (!p.clicked && distToSlot(p) > scaled(CONFIG.clickInPx)) p.armed = true; // must leave the spot before it can click in again
-        if (!p.clicked && p.armed && distToSlot(p) <= scaled(CONFIG.clickInPx)) {
-          p.clicked = true; playOneShot('clickIn'); shakeScreen(CONFIG.shakeClickInPx, CONFIG.shakeClickInMs);
+        if (!p.clicked && p.armed && distToSlot(p) <= scaled(CONFIG.clickInPx) && !slotBlocked(p)) { // (not while another piece is in the way)
+          p.clicked = true;
+          if (held) playOneShot('clickIn'); // still held: it clicks into place over its spot, floating; it drops in when let go (2026-12-04, Eli)
+          else { playOneShot('dropIn'); shakeScreen(CONFIG.shakeClickInPx, CONFIG.shakeClickInMs); }
           // carries some of its momentum into the spring, so it overshoots a little in the direction it was moving
           const vmax = 2 * Math.PI * CONFIG.clickSpringHz / 1000 * scaled(CONFIG.clickInPx) * 0.5; // caps the overshoot
           let vx = (p.sv?.x || 0) / R / 1000 * CONFIG.clickCarry, vy = (p.sv?.y || 0) / R / 1000 * CONFIG.clickCarry;
@@ -1187,6 +1371,7 @@ function draw(now) {
       p.angle = ruleAngle(p);
       updateTilt(p, dt, held && !p.clicked);
     });
+    stackLevels();
   } else if (phase === 'snapping') { // the cracks stitch shut, one piece a moment after another
     const el = now - phaseStart; let all = true;
     pieces.forEach(p => {
@@ -1240,7 +1425,11 @@ function draw(now) {
         const lvl = p.clicked ? groupLvl : (meter[p.id]?.env || 0), hit = p.clicked ? groupHit : (meter[p.id]?.hit || 0);
         const seed = p.clicked ? 1 : p.id * 10 + 3;
         const a = p.vib * (CONFIG.vibratePx * (CONFIG.vibrateQuiet + (1 - CONFIG.vibrateQuiet) * lvl) + CONFIG.vibrateHitPx * hit);
-        s.x += a * tremor(now / 1000, seed); s.y += a * tremor(now / 1000, seed + 50);
+        const ox = a * tremor(now / 1000, seed), oy = a * tremor(now / 1000, seed + 50); s.x += ox; s.y += oy; p.vibOff = { x: ox, y: oy }; // (the physics leaves this buzz out: Scene3D liveStep)
+      } else p.vibOff = null;
+      if (phase === 'cracking' && CONFIG.crackVibratePx > 0) { // from the first click (as the cracks form) until the second: the whole logo trembles together
+        const since = crackStart === null ? 0 : performance.now() - crackStart, a = CONFIG.crackVibratePx * Math.min(Math.max(since / CONFIG.crackVibrateInMs, 0), 1);
+        s.x += a * tremor(now / 1000, 1); s.y += a * tremor(now / 1000, 51);
       }
       let a;
       if (phase === 'play') {
@@ -1267,15 +1456,15 @@ function draw(now) {
   fragsDraw(dt, look);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-  if (phase === 'intro' && CONFIG.introGapPx > 0 && !s3) { // clean, even cracks along the cuts (kept inside the logo's edge)
+  if (phase === 'cracking' && CONFIG.introGapPx > 0 && !s3) { // clean, even cracks along the cuts (kept inside the logo's edge)
     ctx.save(); ctx.clip(logoPath, 'evenodd');
-    ctx.strokeStyle = look.bg; ctx.lineWidth = scaled(CONFIG.introGapPx) * R; ctx.lineJoin = 'round'; ctx.lineCap = 'butt';
+    ctx.strokeStyle = look.bg; ctx.lineWidth = scaled(CONFIG.introGapPx) * R * crackK(); ctx.lineJoin = 'round'; ctx.lineCap = 'butt';
     for (const c of CUTS) { ctx.beginPath(); c.forEach((q, i) => i ? ctx.lineTo(C.x + q.x * R, C.y + q.y * R) : ctx.moveTo(C.x + q.x * R, C.y + q.y * R)); ctx.stroke(); }
     ctx.restore();
   }
 
   // words: big type, faded in and out (HTML on top of the canvas)
-  setClass(promptEl, 'hidden', phase !== 'intro');
+  setClass(promptEl, 'hidden', phase !== 'intro' && phase !== 'cracking');
   setClass(endEl, 'hidden', !(phase === 'done' && now - phaseStart > 600));
 
   if (vc && locked()) { // the drawn cursor while the real one is hidden
@@ -1297,7 +1486,7 @@ function draw(now) {
   layersUpdate(dt);
   metersUpdate(dt, now);
   downbeatUpdate(now);
-  layer5Update(now);
+  layer5Update(now); endingUpdate(now);
   shakeUpdate(now);
   lastNow = now;
   requestAnimationFrame(draw);
@@ -1319,10 +1508,22 @@ function pieceAt(x, y) {
 canvas.addEventListener('pointerdown', e => {
   if (phase === 'intro') {
     const L = toLogo(e.clientX, e.clientY);
-    if (outlineContains(L.x, L.y)) { scatter(); pieces.forEach(p => { p.delay = Math.random() * CONFIG.explodeStaggerMs; p.explodeE = 0; p.spinDir = Math.random() < 0.5 ? -1 : 1; p.landed = false; p.air = 0; p.sc = 1; p.presses = null; }); flight3d = CONFIG.explode3D && use3D() && Scene3D.start(); burst('explode'); shockStart = performance.now(); phase = 'exploding'; phaseStart = performance.now(); startLock(e); layersStartAll(); playOneShot('explode'); shakeScreen(CONFIG.shakeExplodePx, CONFIG.shakeExplodeMs); }
+    if (outlineContains(L.x, L.y)) { phase = 'cracking'; crackStart = performance.now(); crackSoundOn = false; } // first click: the cracks open right away, and it vibrates (the sound joins as soon as it can: see draw)
+    return;
+  }
+  if (phase === 'cracking') { // second click, once the cracks are open: it explodes
+    const L = toLogo(e.clientX, e.clientY);
+    if (crackK() >= 1 && outlineContains(L.x, L.y)) { startLock(e); explodeNow(); }
     return;
   }
   if (phase === 'done') { restart(); return; }
+  if (phase === 'exploding' && flight3d) { // a piece that has landed can be grabbed while others are still in the air; they carry on in the live physics
+    const q = pointer(e), hit = pieceAt(q.x, q.y), el = performance.now() - phaseStart;
+    if (!hit || !Scene3D.landed(hit, el)) return;
+    Scene3D.takeOver(el);
+    pieces.forEach(r => { r.prevPos = null; r.sc = 1; r.air = 0; r.presses = null; r.goal = { ...r.pos }; });
+    phase = 'play'; flight3d = false;
+  }
   if (phase !== 'play') return;
   if (!locked()) startLock(e); // lock was lost (Esc): take it back on the next click
   const pt = pointer(e);
@@ -1330,6 +1531,7 @@ canvas.addEventListener('pointerdown', e => {
   if (!p) return;
   const L = toLogo(pt.x, pt.y);
   drag = { piece: p, off: { x: p.pos.x - L.x, y: p.pos.y - L.y }, id: e.pointerId };
+  p.slideOff = null; if (use3D()) Scene3D.pickedUp?.(p); // anything leaning on the others falls again
   playOneShot('pickUp');
   layerStart(p);
   pieces.splice(pieces.indexOf(p), 1); pieces.push(p); // bring to front
@@ -1361,7 +1563,7 @@ canvas.addEventListener('pointermove', e => {
   } else if (phase === 'play') {
     canvas.style.cursor = pieceAt(pt.x, pt.y) ? 'grab' : 'default';
   } else {
-    canvas.style.cursor = (phase === 'intro' && outlineContains(...Object.values(toLogo(e.clientX, e.clientY)))) || phase === 'done' ? 'pointer' : 'default';
+    canvas.style.cursor = ((phase === 'intro' || phase === 'cracking') && outlineContains(...Object.values(toLogo(e.clientX, e.clientY)))) || phase === 'done' ? 'pointer' : 'default';
   }
 });
 
@@ -1380,7 +1582,15 @@ document.addEventListener('pointerlockchange', () => { // Esc: let go of any pie
 function endDrag(e) {
   if (!drag || e.pointerId !== drag.id) return;
   const p = drag.piece; drag = null;
-  if (!p.clicked) { layerStop(p); playOneShot('drop'); } // let go outside its spot: pop, and its layer stops
+  if (!p.clicked) { // let go outside its spot: pop, and its layer stops
+    layerStop(p); playOneShot('drop');
+    // (3D: it falls for real, onto the ground, the others, or into the logo's pocket)
+    if (use3D() && Scene3D.released?.(p)) { canvas.style.cursor = 'grab'; checkPlaced(p); return; }
+    const onOther = pieces.some(q => q !== p && onGround(q) && Math.hypot(q.pos.x - p.pos.x, q.pos.y - p.pos.y) < q.bound + p.bound && sepVec(piecePts(q), piecePts(p)));
+    const overLogo = !!sepVec(TRAP, piecePts(p)) || piecePts(p).some(v => inPoly(TRAP, v.x, v.y)); // over the logo's pocket: it may fall in
+    if (onOther || overLogo) { if (!(use3D() && Scene3D.drop(p))) slideOff(p); } // on top of another or over the pocket: it falls for real (tips off, into the gap, leans, or rests on top)
+  }
+  else { if (use3D()) Scene3D.released?.(p); playOneShot('dropIn'); shakeScreen(CONFIG.shakeClickInPx, CONFIG.shakeClickInMs); } // hovering over its spot: drops into it
   canvas.style.cursor = 'grab';
   checkPlaced(p);
 }
@@ -1398,12 +1608,17 @@ function checkPlaced(p) {
 canvas.addEventListener('pointerup', endDrag);
 canvas.addEventListener('pointercancel', endDrag);
 
+function explodeNow() { // after the cracks have opened
+  vibrateSound(false);
+  scatter(); pieces.forEach(p => { p.delay = Math.random() * CONFIG.explodeStaggerMs; p.explodeE = 0; p.spinDir = Math.random() < 0.5 ? -1 : 1; p.landed = false; p.air = 0; p.sc = 1; p.presses = null; }); flight3d = CONFIG.explode3D && use3D() && Scene3D.start(); burst('explode'); shockStart = performance.now(); phase = 'exploding'; phaseStart = performance.now(); layersStartAll(); playOneShot('explode'); shakeScreen(CONFIG.shakeExplodePx, CONFIG.shakeExplodeMs);
+}
 function restart() {
+  vibrateSound(false);
   layersStopAll();
-  pieces.forEach(p => { p.pos = { ...p.slot }; p.angle = 0; p.placed = false; p.clicked = false; p.goal = null; p.wasInside = undefined; p.lastTarget = undefined; p.fadeOff = 0; p.gapClips = makeGapClips(p, 1); p.gapE = undefined; p.vel = null; p.sv = null; p.prevPos = null; p.tilt = 0; p.tiltV = 0; p.lift = 0; p.vib = 0; p.presses = null; });
+  pieces.forEach(p => { p.pos = { ...p.slot }; p.angle = 0; p.placed = false; p.clicked = false; p.goal = null; p.slideOff = null; p.base = 0; p.wasInside = undefined; p.lastTarget = undefined; p.fadeOff = 0; p.gapClips = makeGapClips(p, 1); p.gapE = undefined; p.vel = null; p.sv = null; p.prevPos = null; p.tilt = 0; p.tiltV = 0; p.lift = 0; p.vib = 0; p.presses = null; });
   flight3d = false; window.Scene3D?.reset();
   frags.length = 0; ghosts.length = 0; shockStart = null; seamStart = null; settleStart = null; buildGrid();
-  phase = 'intro';
+  phase = 'intro'; crackStart = null;
 }
 
 window.addEventListener('keydown', e => { // T switches between the two looks, for comparing

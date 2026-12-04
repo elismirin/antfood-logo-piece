@@ -9,7 +9,7 @@ import * as CANNON from './lib/cannon-es.js';
 
 const STEP = 1 / 240, REC = 2;          // physics step (s); record every REC steps (1/120 s)
 const FRAME_MS = STEP * REC * 1000;
-let sky, footMat, floorTint, structShadow, pocketSide, renderer, scene, root, ghostRoot, camera, light, groundShadow, logoGroup, structMats, built = null;
+let rimMat, pocketWalls = [], wallKey = '', sky, footMat, floorTint, structShadow, pocketSide, renderer, scene, root, ghostRoot, camera, light, groundShadow, logoGroup, structMats, built = null;
 let shadowK = 0.2;
 const ghost3d = new Map();             // ghost (from the page's list) → its glassy 3D copy
 let blocks = [];                        // per piece: { full, inset, top, side, alpha (1px alpha texture for its shadow) }
@@ -26,14 +26,14 @@ const abs = q => ({ x: C.x + q.x * R, y: C.y + q.y * R }); // logo units → scr
 
 // ---- shapes ----
 // the piece's true outline (with the arc cut by the circle) as points, px, relative to its center, screen y down
-function outlinePoints(p) {
+function outlinePoints(p, step = 0.06) {
   const pts = [], r = CIRCLE.r * R;
   for (const q of p.outline) {
     if (q.arc) {
       const hx = p.hole.x * R, hy = p.hole.y * R;
       let sweep = q.a2 - q.a1;
       if (q.ccw) { while (sweep > 0) sweep -= 2 * Math.PI; } else { while (sweep < 0) sweep += 2 * Math.PI; }
-      const n = Math.max(6, Math.ceil(Math.abs(sweep) / 0.06));
+      const n = Math.max(step > 0.1 ? 2 : 6, Math.ceil(Math.abs(sweep) / step));
       for (let i = 1; i < n; i++) { const a = q.a1 + sweep * i / n; pts.push({ x: hx + r * Math.cos(a), y: hy + r * Math.sin(a) }); }
     } else pts.push({ x: q.x * R, y: q.y * R });
   }
@@ -49,19 +49,26 @@ function onCut(x, y) { // a point (logo units) lying on one of the cut lines
 }
 function inPolyPts(pts, x, y) { let o = false; for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) { const a = pts[i], b = pts[j]; if ((a.y > y) !== (b.y > y) && x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x) o = !o; } return o; }
 // the piece with its cut edges pulled in by half a crack (the cracks between pieces on the whole logo); outer edges stay put
-function insetPoints(p, hw) {
-  const pts = outlinePoints(p), n = pts.length, d = [], nrm = [];
+function insetPoints(p, hw, widthAt) { // widthAt(x, y) (logo units): a crack's half-width there, instead of hw everywhere
+  const pts = outlinePoints(p).filter((q, i, A) => { const o = A[(i - 1 + A.length) % A.length]; return Math.hypot(q.x - o.x, q.y - o.y) > 0.5; }), n = pts.length, d = [], nrm = []; // (no near-duplicate corners: where an arc meets a cut there were two a hair apart, and the tiny edge between threw the corner off)
   for (let i = 0; i < n; i++) {
     const a = pts[i], b = pts[(i + 1) % n], dx = b.x - a.x, dy = b.y - a.y, L = Math.hypot(dx, dy) || 1;
     const cut = onCut(a.x / R + p.slot.x, a.y / R + p.slot.y) && onCut(b.x / R + p.slot.x, b.y / R + p.slot.y);
     let nx = -dy / L, ny = dx / L; const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
     if (!inPolyPts(pts, mx + nx * 0.5, my + ny * 0.5)) { nx = -nx; ny = -ny; } // point inward
-    d.push(cut ? hw : 0); nrm.push({ x: nx, y: ny });
+    d.push(cut ? (widthAt ? widthAt(mx / R + p.slot.x, my / R + p.slot.y) : hw) : 0); nrm.push({ x: nx, y: ny });
   }
   return pts.map((v, i) => {
     const j = (i - 1 + n) % n; if (!d[i] && !d[j]) return v;
     const a1 = { x: pts[j].x + nrm[j].x * d[j], y: pts[j].y + nrm[j].y * d[j] }, u1 = { x: v.x - pts[j].x, y: v.y - pts[j].y };
     const a2 = { x: v.x + nrm[i].x * d[i], y: v.y + nrm[i].y * d[i] }, u2 = { x: pts[(i + 1) % n].x - v.x, y: pts[(i + 1) % n].y - v.y };
+    const hx = p.hole.x * R, hy = p.hole.y * R, hr = CIRCLE.r * R;
+    if (Math.abs(Math.hypot(v.x - hx, v.y - hy) - hr) < 0.5 && (d[i] ? !d[j] : !d[i])) { // a crack meeting the circle: the corner goes where the pulled-in cut edge meets the circle itself
+      const o = d[j] ? a1 : a2, u = d[j] ? u1 : u2, L = Math.hypot(u.x, u.y) || 1, ux = u.x / L, uy = u.y / L; // (a straight edge's line ran past it: a sliver poked into the circle, its side showing)
+      const fx = o.x - hx, fy = o.y - hy, B = fx * ux + fy * uy, Cc = fx * fx + fy * fy - hr * hr, D = B * B - Cc;
+      if (D >= 0) { const r1 = -B - Math.sqrt(D), r2 = -B + Math.sqrt(D), c1 = { x: o.x + ux * r1, y: o.y + uy * r1 }, c2 = { x: o.x + ux * r2, y: o.y + uy * r2 };
+        return Math.hypot(c1.x - v.x, c1.y - v.y) < Math.hypot(c2.x - v.x, c2.y - v.y) ? c1 : c2; }
+    }
     const cr = u1.x * u2.y - u1.y * u2.x;
     if (Math.abs(cr) > 1e-6 * Math.hypot(u1.x, u1.y) * Math.hypot(u2.x, u2.y)) {
       const t = ((a2.x - a1.x) * u2.y - (a2.y - a1.y) * u2.x) / cr, q = { x: a1.x + u1.x * t, y: a1.y + u1.y * t };
@@ -317,8 +324,9 @@ function build() {
     structMats = [new THREE.MeshBasicMaterial(), new THREE.MeshLambertMaterial()];
     structShadow = new THREE.ShadowMaterial({ transparent: true, depthWrite: false });
     floorTint = new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false });
+    rimMat = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide }); // the bright lip along the pocket's edges
     footMat = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide });
-    pocketSide = new THREE.MeshBasicMaterial({ vertexColors: true, shadowSide: THREE.BackSide }); // shaded by hand (see shadeWalls): bright facing the light, dark facing away groundShadow.material.shadowSide = THREE.BackSide; // the slab casts from its underside (no speckle on its top)
+    pocketSide = new THREE.MeshBasicMaterial({ vertexColors: true, shadowSide: THREE.BackSide, transparent: true }); // transparent: drawn after the ground's see-through top, so the top hides any wall that would show through it (the bottom corners did) // shaded by hand (see shadeWalls): bright facing the light, dark facing away groundShadow.material.shadowSide = THREE.BackSide; // the slab casts from its underside (no speckle on its top)
     logoGroup = new THREE.Group(); root.add(logoGroup);
     ghostRoot = new THREE.Group(); root.add(ghostRoot);
   }
@@ -343,7 +351,7 @@ function build() {
   light.position.set(C.x + lx / ll * k * dist, -C.y - ly / ll * k * dist, dist);
   const sc = light.shadow.camera, ext = Math.max(W, H) * 0.75;
   sc.left = -ext; sc.right = ext; sc.top = ext; sc.bottom = -ext; const Ld = Math.hypot(k * dist, dist); sc.near = Math.max(Ld - 1500, 10); sc.far = Ld + 1500; sc.updateProjectionMatrix(); // tight depth range: a small bias goes a long way
-  light.shadow.mapSize.set(2048, 2048); light.shadow.bias = -0.00012; // small, so a wall's shadow starts right at its base (a bigger one left a light line between them)
+  light.shadow.mapSize.set(2048, 2048); light.shadow.bias = -0.00012; light.shadow.normalBias = CONFIG.shadowNormalBias ?? 0.8; // normalBias: no streaks along curved walls (the circle's) // small, so a wall's shadow starts right at its base (a bigger one left a light line between them)
   groundShadow.scale.set(W * 3, H * 3, 1); groundShadow.position.set(C.x, -C.y, 0);
   // clear out the old structure and blocks
   [...logoGroup.children].forEach(m => { logoGroup.remove(m); m.geometry?.dispose(); });
@@ -368,15 +376,17 @@ function build() {
     const dep = pocketD(T), big = [{ x: -W, y: -H }, { x: 2 * W, y: -H }, { x: 2 * W, y: 2 * H }, { x: -W, y: 2 * H }], mats = [groundShadow.material, pocketSide];
     const slab = new THREE.Mesh(shadeWalls(extrude(big, dep, [TRAP.map(abs)])), mats), island = new THREE.Mesh(shadeWalls(extrude(circlePts(cc.x, cc.y, cr), dep)), mats);
     const floor = new THREE.Mesh(new THREE.ShapeGeometry(extrude(TRAP.map(abs), null, [circlePts(cc.x, cc.y, cr)])), groundShadow.material);
+    pocketWalls = [slab.geometry, island.geometry]; wallKey = '';
     [slab, island].forEach(m => { m.position.z = -dep; m.castShadow = m.receiveShadow = true; m.renderOrder = -10; logoGroup.add(m); });
-    floor.position.z = -dep + 0.05; floor.receiveShadow = true; floor.renderOrder = -10; logoGroup.add(floor);
-    const tint = new THREE.Mesh(floor.geometry.clone(), floorTint); tint.position.z = -dep + 0.02; tint.renderOrder = -11; logoGroup.add(tint); // the floor: a touch different (it gets less sky)
+    floor.position.z = -dep + 0.05; floor.receiveShadow = true; floor.renderOrder = -9.6; logoGroup.add(floor); // after the ground's top: hidden under it (drawn first, it showed its shadows through the see-through top: a gray crescent on the circle)
+    const tint = new THREE.Mesh(floor.geometry.clone(), floorTint); tint.position.z = -dep + 0.02; tint.renderOrder = -9.7; logoGroup.add(tint); // the floor: a touch different (it gets less sky)
     logoGroup.add(footShade(TRAP.map(abs), 1, -dep + 0.1), footShade(circlePts(cc.x, cc.y, cr), -1, -dep + 0.1));
+    logoGroup.add(rimLight(TRAP.map(abs), 1, 0.1), rimLight(circlePts(cc.x, cc.y, cr), -1, 0.1));
     groundShadow.visible = false; // the slab's top is the ground now
   }
   // the blocks: the whole piece, and the piece with cracks along its cuts (on the whole logo and when clicked in)
   const hw = scaled(CONFIG.introGap3dPx ?? CONFIG.introGapPx) / 2 * R;
-  blocks = []; pieces.forEach(p => { blocks[p.id] = (() => {
+  blocks = []; crackShown = -1; pieces.forEach(p => { blocks[p.id] = (() => {
     const top = new THREE.MeshBasicMaterial({ transparent: true, shadowSide: THREE.FrontSide }), side = new THREE.MeshLambertMaterial({ transparent: true, shadowSide: THREE.FrontSide }); // cast from the lit side: its underside sits right on the ground, so it'd leave the ground under it unshaded
     const alpha = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1); alpha.needsUpdate = true;
     const depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, alphaHash: true, alphaMap: alpha }); // faint blocks cast faint shadows
@@ -391,6 +401,26 @@ function build() {
   line.push(...circlePts(cc.x, cc.y, cr - lw / 2, 120));
   frameGeo = { outer: trapOut(lw - 1), inner: trapOut(1), cc, rIn: cr - lw + 1, rOut: cr - 1, line };
   built = { W, H, R, dpr };
+}
+// the cracks forming (2026-12-04, Eli: "emanate out from the center circle, so they get wider as they spread toward th outer edge"):
+// each crack starts at the circle and runs out to the logo's edge as k goes 0 → 1, narrow at the circle and full width at the edge
+function crackWidth(hw, k) {
+  const c = CIRCLE.c, r = CIRCLE.r, front = 1 - Math.pow(1 - k, 2), tip = CONFIG.crackTipLength;
+  const ends = CUTS.map(cu => Math.max(...[cu[0], cu[cu.length - 1]].map(q => Math.hypot(q.x - c.x, q.y - c.y)))); // each crack's far end (at the logo's edge)
+  return (x, y) => {
+    let ci = 0, best = Infinity; CUTS.forEach((cu, i) => { for (let j = 0; j + 1 < cu.length; j++) { const d = segDist(x, y, cu[j], cu[j + 1]); if (d < best) { best = d; ci = i; } } });
+    const t = Math.min(Math.max((Math.hypot(x - c.x, y - c.y) - r) / Math.max(ends[ci] - r, 1e-3), 0), 1); // 0 at the circle, 1 at the edge
+    const grown = Math.min(Math.max((front * (1 + tip) - t) / tip, 0), 1); // reached yet? (a short tapering tip at the front)
+    return hw * (CONFIG.crackTaper + (1 - CONFIG.crackTaper) * t) * grown;
+  };
+}
+// the cracked block's outline with its cut edges pulled in by hw: rebuilt as the cracks open
+let crackShown = -1;
+function setInset(b, p, hw, widthAt) {
+  const { T } = units(), pts = insetPoints(p, hw, widthAt), m = b.inset;
+  const g = extrude(pts, T); g.translate(0, 0, -T / 2); m.geometry.dispose(); m.geometry = g;
+  const rim = m.children[0]; rim.geometry.dispose(); rim.geometry = rimGeo(pts, T);
+  const sh = m.children[1], sg = new THREE.ShapeGeometry(extrude(pts, null, [])); sg.translate(0, 0, T / 2 + 0.05); sh.geometry.dispose(); sh.geometry = sg;
 }
 // the block's edges without the ones along its cuts (for the whole-logo ghost: no seams)
 function outerOnly(eg, p) {
@@ -439,12 +469,12 @@ function syncGhosts(now, look, logoScale) {
   ghostRoot.visible = true;
 }
 // faked light on the pocket's walls, by which way each faces: CONFIG.wallLit facing the light, CONFIG.wallDark facing away (times the ground color)
-function shadeWalls(g) {
+function shadeWalls(g, lit = CONFIG.wallLit, dark = CONFIG.wallDark) {
   const n = g.attributes.normal, col = new Float32Array(n.count * 3), [lx, ly] = CONFIG.blockLight, ll = Math.hypot(lx, ly), c = new THREE.Color();
   for (let i = 0; i < n.count; i++) {
     const nx = n.getX(i), ny = n.getY(i), h = Math.hypot(nx, ny);
     let v = 1;
-    if (h > 0.5) { const d = (nx * lx / ll - ny * ly / ll) / h; v = CONFIG.wallDark + (CONFIG.wallLit - CONFIG.wallDark) * (d + 1) / 2; }
+    if (h > 0.5) { const d = (nx * lx / ll - ny * ly / ll) / h; v = dark + (lit - dark) * (d + 1) / 2; }
     c.setRGB(v, v, v, THREE.SRGBColorSpace); col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
   }
   g.setAttribute('color', new THREE.BufferAttribute(col, 3)); return g;
@@ -464,6 +494,23 @@ function footShade(pts, dir, z) {
   }
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 4));
   const m = new THREE.Mesh(g, footMat); m.renderOrder = -9; return m;
+}
+// the lip of the pocket catching the light: a thin bright line along the top of each wall, brightest where the wall faces the light,
+// none where it faces away. Lies on the ground just outside the edge, fading out over pocketRimPx. dir: as footShade. Strength: the look's `rim`
+function rimLight(pts, dir, z) {
+  const P = v2(pts), n = P.length, w = CONFIG.pocketRimPx, pos = [], col = [], [lx, ly] = CONFIG.blockLight, ll = Math.hypot(lx, ly);
+  const ccw = P.reduce((t, a, i) => { const b = P[(i + 1) % n]; return t + a.x * b.y - b.x * a.y; }, 0) > 0;
+  for (let i = 0; i < n; i++) {
+    const a = P[i], b = P[(i + 1) % n], dx = b.x - a.x, dy = b.y - a.y, L = Math.hypot(dx, dy); if (L < 1e-6) continue;
+    let nx = -dy / L, ny = dx / L; if (!ccw) { nx = -nx; ny = -ny; } nx *= dir; ny *= dir; // the wall's face: pointing into the pocket
+    const k = Math.pow(Math.max(0, (nx * lx - ny * ly) / ll), CONFIG.rimFalloff); if (k < 0.01) continue; // facing the light: 1
+    const q = (p, d) => [p.x - nx * d, p.y - ny * d]; // out onto the ground
+    const [a0x, a0y] = q(a, -0.5), [b0x, b0y] = q(b, -0.5), [a1x, a1y] = q(a, w), [b1x, b1y] = q(b, w);
+    pos.push(a0x, a0y, z, b0x, b0y, z, b1x, b1y, z, a0x, a0y, z, b1x, b1y, z, a1x, a1y, z);
+    col.push(1, 1, 1, k, 1, 1, 1, k, 1, 1, 1, 0, 1, 1, 1, k, 1, 1, 1, 0, 1, 1, 1, 0);
+  }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 4));
+  const m = new THREE.Mesh(g, rimMat); m.renderOrder = -9; return m;
 }
 // where a ripple starts: the shape where the block meets the ground at that frame of the throw (screen px).
 // The ground gives a little (squish): it's the part of the block within `squish` px of its lowest point, seen from above.
@@ -490,6 +537,9 @@ function ensure() { if (!built || built.W !== W || built.H !== H || built.R !== 
 function paint(look) {
   const dark = look.ink.split(',')[0] > 128; // light pieces on black
   structMats[0].color.set(look.structTop); structMats[1].color.set(look.structSide); pocketSide.color.set(look.structSide);
+  const ws = look.wallShade || [CONFIG.wallLit, CONFIG.wallDark], wk = ws.join(); // the pocket's walls: how bright facing the light / facing away, for this look
+  if (wk !== wallKey) { wallKey = wk; pocketWalls.forEach(g => { shadeWalls(g, ws[0], ws[1]); g.attributes.color.needsUpdate = true; }); }
+  rimMat.opacity = look.rim || 0; rimMat.visible = rimMat.opacity > 0;
   sky.groundColor.set(look.bg).multiplyScalar(CONFIG.bounceLight); // light bounced up off the ground onto sides and undersides
   const pf = look.pocketFloor || [0, 0, 0, 0]; floorTint.color.setRGB(pf[0] / 255, pf[1] / 255, pf[2] / 255, THREE.SRGBColorSpace); floorTint.opacity = pf[3];
   groundShadow.material.opacity = structShadow.opacity = look.shadow3d; shadowK = look.shadow3d;
@@ -529,6 +579,238 @@ const zq = ang => new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0
 function draw() { renderer.domElement.style.transform = canvas.style.transform; renderer.render(scene, camera); }
 
 window.addEventListener('resize', () => { if (built) { ensure(); prepare(); } });
+
+// ---- a block let go on top of the others: its fall, with real physics (the others hold still) ----
+function dropShape(q) { // the block's real shape for the physics, as a few convex chunks (its outline's hull filled in the notch round the circle: you could land on, or bounce off, nothing)
+  const { S, Tm } = units();
+  if (q._dropShapeS === S) return q._dropShape;
+  const pts = outlinePoints(q, CONFIG.physArcStep).map(o => ({ x: o.x / S, y: -o.y / S })).filter((v, i, A) => { const o = A[(i - 1 + A.length) % A.length]; return Math.hypot(v.x - o.x, v.y - o.y) > 1e-4; });
+  const area = pts.reduce((t, a, i) => { const b = pts[(i + 1) % pts.length]; return t + a.x * b.y - b.x * a.y; }, 0); if (area < 0) pts.reverse(); // counter-clockwise
+  // (the cracks' rough edges smoothed a touch: far fewer chunks)
+  const shapes = convexParts(simplifyLoop(pts, CONFIG.physSimplifyPx / S)).map(part => prism(part, -Tm / 2, Tm / 2));
+
+  q._dropShapeS = S; return (q._dropShape = shapes);
+}
+function simplifyLoop(P, tol) { // fewer points, staying within tol of the outline (Douglas–Peucker, on a closed loop)
+  const dp = (a, b) => { // indices a..b along the loop
+    let best = -1, bd = tol; const A = P[a], B = P[b % P.length];
+    for (let i = a + 1; i < b; i++) { const d = segDist(P[i].x, P[i].y, A, B); if (d > bd) { bd = d; best = i; } }
+    return best < 0 ? [a] : [...dp(a, best), ...dp(best, b)];
+  };
+  let far = 0, fd = 0; P.forEach((q, i) => { const d = Math.hypot(q.x - P[0].x, q.y - P[0].y); if (d > fd) { fd = d; far = i; } });
+  const keep = [...dp(0, far), ...dp(far, P.length)];
+  return keep.map(i => P[i % P.length]);
+}
+function convexParts(P) { // a simple polygon (counter-clockwise) → convex pieces: ear-clipped into triangles, then merged back while they stay convex
+  const n = P.length, cross = (o, a, b) => (P[a].x - P[o].x) * (P[b].y - P[o].y) - (P[a].y - P[o].y) * (P[b].x - P[o].x);
+  const inTri = (p, a, b, c) => { const s1 = cross(a, b, p), s2 = cross(b, c, p), s3 = cross(c, a, p); return s1 >= 0 && s2 >= 0 && s3 >= 0; };
+  const idx = [...Array(n).keys()], tris = []; let guard = 0;
+  while (idx.length > 3 && guard++ < 10000) {
+    let cut = false;
+    for (let k = 0; k < idx.length; k++) {
+      const a = idx[(k - 1 + idx.length) % idx.length], b = idx[k], c = idx[(k + 1) % idx.length];
+      if (cross(a, b, c) <= 1e-12) continue; // reflex or flat
+      if (idx.some(m => m !== a && m !== b && m !== c && inTri(m, a, b, c))) continue;
+      tris.push([a, b, c]); idx.splice(k, 1); cut = true; break;
+    }
+    if (!cut) { idx.splice(0, 1); } // (degenerate: drop a point)
+  }
+  if (idx.length === 3) tris.push([...idx]);
+  let polys = tris.map(t => t.slice());
+  const convex = q => q.every((v, i) => cross(q[(i - 1 + q.length) % q.length], v, q[(i + 1) % q.length]) >= -1e-12);
+  let merged = true;
+  while (merged) {
+    merged = false;
+    outer: for (let i = 0; i < polys.length; i++) for (let j = i + 1; j < polys.length; j++) {
+      const A = polys[i], B = polys[j];
+      for (let u = 0; u < A.length; u++) { const a = A[u], b = A[(u + 1) % A.length], v = B.findIndex((x, w) => x === b && B[(w + 1) % B.length] === a); if (v < 0) continue;
+        const m = [...A.slice(u + 1), ...A.slice(0, u + 1)]; // b … a
+        for (let w = 2; w < B.length; w++) m.push(B[(v + w) % B.length]); // B's other corners, from after a round to before b
+        if (convex(m)) { polys[i] = m; polys.splice(j, 1); merged = true; break outer; } }
+    }
+  }
+  return polys.map(q => q.map(k => P[k]));
+}
+function stackWorld() { // the ground, the screen edges and block materials, for blocks on top of each other
+  const { S } = units(), world = new CANNON.World({ gravity: new CANNON.Vec3(0, 0, -9.82) });
+  world.allowSleep = true; world.solver.iterations = 20;
+  const gm = new CANNON.Material('ground'), bm = new CANNON.Material('block');
+  world.addContactMaterial(new CANNON.ContactMaterial(gm, bm, { friction: CONFIG.stackFriction, restitution: CONFIG.stackBounce }));
+  world.addContactMaterial(new CANNON.ContactMaterial(bm, bm, { friction: CONFIG.stackFriction, restitution: CONFIG.stackBounce }));
+  // the ground with the logo sunk into it (2026-12-04, Eli: "treat eh depression of the lgo like real landscape"): the pocket's floor one block down,
+  // the ground round it and the circle in the middle solid up to ground level. (Pieces in their slots are added as blocks: flush, like flat ground)
+  const dep = pocketD(units().T) / S, gp = new CANNON.Body({ mass: 0, material: gm, shape: new CANNON.Plane() }); gp.position.z = -dep; world.addBody(gp);
+  if (dep > 0) {
+    const [TL, TR, BR, BL] = TRAP.map(abs), M = Math.max(W, H), top = TL.y, bot = BL.y;
+    [[{ x: -M, y: -M }, { x: W + M, y: -M }, { x: W + M, y: top }, { x: -M, y: top }], // above the logo
+     [{ x: -M, y: bot }, { x: W + M, y: bot }, { x: W + M, y: H + M }, { x: -M, y: H + M }], // below
+     [{ x: -M, y: top }, TL, BL, { x: -M, y: bot }], [TR, { x: W + M, y: top }, { x: W + M, y: bot }, BR], // left and right of it
+     circlePts(abs(CIRCLE.c).x, abs(CIRCLE.c).y, CIRCLE.r * R, 32)] // the circle
+      .forEach(poly => { const pr = prism(poly.map(q => ({ x: q.x / S, y: -q.y / S })), -dep, 0), b = new CANNON.Body({ mass: 0, material: gm }); b.addShape(pr.shape, pr.offset); world.addBody(b); });
+  } else world.addBody(new CANNON.Body({ mass: 0, material: gm, shape: new CANNON.Plane() }));
+  const w = W / S, h = H / S, t = 1, eh = 2; // the screen edges: walls just outside them
+  staticBox(world, gm, -t / 2, -h / 2, eh / 2, t / 2, h / 2 + t, eh / 2); staticBox(world, gm, w + t / 2, -h / 2, eh / 2, t / 2, h / 2 + t, eh / 2);
+  staticBox(world, gm, w / 2, t / 2, eh / 2, w / 2 + t, t / 2, eh / 2); staticBox(world, gm, w / 2, -h - t / 2, eh / 2, w / 2 + t, t / 2, eh / 2);
+  return { world, bm };
+}
+function prism(poly, z0, z1) { // a flat convex shape (meters, y up), from z0 up to z1. Returns { shape, offset }: built round its own middle (the physics wants that)
+  const P = poly.reduce((t, a, i) => { const b = poly[(i + 1) % poly.length]; return t + a.x * b.y - b.x * a.y; }, 0) < 0 ? poly.slice().reverse() : poly, n = P.length, verts = [], faces = [];
+  const cx = P.reduce((t, v) => t + v.x, 0) / n, cy = P.reduce((t, v) => t + v.y, 0) / n, cz = (z0 + z1) / 2;
+  P.forEach(v => verts.push(new CANNON.Vec3(v.x - cx, v.y - cy, z0 - cz))); P.forEach(v => verts.push(new CANNON.Vec3(v.x - cx, v.y - cy, z1 - cz)));
+  faces.push([...Array(n).keys()].map(i => n + i)); faces.push([...Array(n).keys()].reverse());
+  for (let i = 0; i < n; i++) { const j = (i + 1) % n; faces.push([i, j, n + j, n + i]); }
+  return { shape: new CANNON.ConvexPolyhedron({ vertices: verts, faces }), offset: new CANNON.Vec3(cx, cy, cz) };
+}
+const meshPose = (m, body) => { const { S } = units(); body.position.set(m.position.x / S, m.position.y / S, m.position.z / S); body.quaternion.set(m.quaternion.x, m.quaternion.y, m.quaternion.z, m.quaternion.w); };
+const bodyVerts = b => b.shapes.flatMap((sh, k) => sh.vertices.map(v => v.vadd(b.shapeOffsets[k]))); // its corners, in its own frame
+function contactKind(body, verts) { // how it's touching: flat on a face, along an edge, or on a corner (as in the throw)
+  const { Tm } = units(), up = body.quaternion.vmult(new CANNON.Vec3(0, 0, 1)); if (Math.abs(up.z) > Math.cos(CONFIG.clatterFaceDeg * Math.PI / 180)) return 0;
+  const zs = verts.map(v => body.quaternion.vmult(v).z).sort((a, b) => a - b); return zs[1] - zs[0] < CONFIG.clatterEdgeT * Tm ? 1 : 2;
+}
+// ---- live physics (2026-12-04, Eli: "if you pick up a block thats resting under another one, it doesnt phase through but has realistic and accurate
+// physics for sliding/falling off"): the blocks resting on a picked-up one fall, slide or ride along as it moves, until they settle ----
+let live = null; // { world, bm, held: { p, body } or null, dyn: [{ p, body, lastHit, lastTouch, off }], last, t }
+// 2026-12-04 (Eli: "double check every scenario in which they touch"): one live world holds every loose piece as a real block (asleep until
+// something touches it), the pieces in their slots as solid ground, and the piece in hand. Every pick-up, carry and drop happens in it.
+function restsOn(q, p) { // q lies on top of p (higher, and overlapping it seen from above)
+  const a = blocks[q.id].full.position, b = blocks[p.id].full.position, { T } = units();
+  return a.z > b.z + T * 0.2 && Math.hypot(a.x - b.x, a.y - b.y) < (q.bound + p.bound) * R && !!sepVec(piecePts(p), piecePts(q));
+}
+function addShapes(body, q) { dropShape(q).forEach(sh => body.addShape(sh.shape, sh.offset)); }
+function newBlock(bm) {
+  const body = new CANNON.Body({ mass: 0.3, material: bm, linearDamping: CONFIG.stackDamping, angularDamping: CONFIG.stackSpinDamping });
+  body.allowSleep = true; body.sleepSpeedLimit = 0.08; body.sleepTimeLimit = 0.2;
+  return body;
+}
+function liveBuild(p) { // a fresh world from where everything is now, with p just picked up (in hand)
+  const { world, bm } = stackWorld();
+  const riding = new Set();
+  const grow = r => pieces.forEach(q => { if (!riding.has(q) && q !== p && !q.clicked && blocks[q.id] && restsOn(q, r)) { riding.add(q); grow(q); } });
+  grow(p);
+  const dyn = [];
+  pieces.forEach(q => {
+    const b = blocks[q.id];
+    if (q === p || !b) return;
+    if (q.clicked) {
+      // in its slot: solid, flush with the ground
+      const o = new CANNON.Body({ mass: 0, material: bm }); addShapes(o, q); meshPose(b.full, o); world.addBody(o); return;
+    }
+    const body = newBlock(bm); addShapes(body, q); meshPose(b.full, body);
+    const r = riding.has(q);
+    // only what lies on the piece in hand touches it; it floats over everything else
+    if (!r) body.collisionFilterMask = ~32;
+    world.addBody(body);
+    const thrown = !!b.flyV;
+    if (b.flyV) { body.velocity.copy(b.flyV.v); body.angularVelocity.copy(b.flyV.w); b.flyV = null; } // still flying from the explosion: it carries on
+    else if (!r) body.sleep();
+    b.drop = null; b.liveBody = body; b.liveOff = !r;
+    dyn.push({ p: q, body, lastHit: -1e9, lastTouch: 0, off: !r, thrown, loud: thrown }); // thrown: no speed cap until it has slowed on its own; loud: its first landing is a full throw clatter
+  });
+  const hb = new CANNON.Body({ mass: 0, type: CANNON.Body.KINEMATIC, material: bm, collisionFilterGroup: 32 });
+  addShapes(hb, p); meshPose(blocks[p.id].full, hb); world.addBody(hb);
+  live = { world, bm, held: { p, body: hb }, dyn, last: performance.now(), t: 0 };
+}
+function stackGain(hit) { // a knock's loudness: gentle ones barely there, hard ones up to stackClatterVolume (vs the throw)
+  const k = Math.min(Math.max((hit - CONFIG.stackClatterMinSpeed) / (CONFIG.stackClatterFullSpeed - CONFIG.stackClatterMinSpeed), 0), 1);
+  return CONFIG.stackClatterVolume * k * k;
+}
+function capSpeed(b, v, w, all) { // how fast it can go: across (or, all: in any direction) and spinning
+  const hs = all ? b.velocity.length() : Math.hypot(b.velocity.x, b.velocity.y);
+  if (hs > v) { const k = v / hs; b.velocity.x *= k; b.velocity.y *= k; if (all) b.velocity.z *= k; }
+  const a = b.angularVelocity.length(); if (a > w) b.angularVelocity.scale(w / a, b.angularVelocity);
+}
+function liveStep() {
+  if (!live) return;
+  const { S } = units(), now = performance.now(), dt = Math.min(now - live.last, CONFIG.liveMaxDtMs ?? 50) / 1000; live.last = now; if (dt <= 0) return;
+  if (live.held) {
+    // the piece in hand: exactly where it's drawn (a copy that lagged behind dragged the others round like a rubber band),
+    // moving at the speed it really moves, but pushing no harder than liveHandMaxSpeed
+    const hb = live.held.body, m = blocks[live.held.p.id].full;
+    const vo = live.held.p.vibOff, nx = (m.position.x - (vo ? vo.x : 0)) / S, ny = (m.position.y + (vo ? vo.y : 0)) / S, nz = m.position.z / S; // (without its music buzz)
+    hb.velocity.set((nx - hb.position.x) / dt, (ny - hb.position.y) / dt, (nz - hb.position.z) / dt);
+    const qn = new CANNON.Quaternion(m.quaternion.x, m.quaternion.y, m.quaternion.z, m.quaternion.w), dq = qn.mult(hb.quaternion.conjugate());
+    if (dq.w < 0) { dq.x = -dq.x; dq.y = -dq.y; dq.z = -dq.z; dq.w = -dq.w; }
+    const sh = Math.hypot(dq.x, dq.y, dq.z), k = sh > 1e-9 ? 2 * Math.atan2(sh, dq.w) / sh / dt : 0;
+    hb.angularVelocity.set(dq.x * k, dq.y * k, dq.z * k);
+    capSpeed(hb, CONFIG.liveHandMaxSpeed, CONFIG.liveHandMaxSpin, true);
+    // it glides there across this frame's steps (jumping there in one go could land it inside the piece on top, which then got shot upward)
+    live.handFrom = hb.position.clone(); live.handTo = new CANNON.Vec3(nx, ny, nz); live.qFrom = hb.quaternion.clone(); live.qTo = qn;
+    // the ones riding on it wake when it moves (the engine doesn't wake a block when what holds it up moves away); held still, they can settle
+    if (hb.velocity.length() > 0.01 || hb.angularVelocity.length() > 0.05) for (const d of live.dyn) if (!d.off) d.body.wakeUp();
+  }
+  const n = Math.max(1, Math.round(dt / STEP));
+  for (let i = 0; i < n; i++) {
+    if (live.held && live.handTo) { const hb = live.held.body, u = (i + 1) / n; live.handFrom.lerp(live.handTo, u, hb.position); live.qFrom.slerp(live.qTo, u, hb.quaternion); }
+    for (const d of live.dyn) { d.pv = d.pv || new CANNON.Vec3(); d.pv.copy(d.body.velocity); }
+    live.world.step(dt / n); live.t += dt / n * 1000;
+    for (const d of live.dyn) {
+      if (d.thrown) { if (d.body.velocity.length() < CONFIG.liveMaxSpeed) d.thrown = false; else continue; } // (still flying from the explosion: its own speed)
+      capSpeed(d.body, CONFIG.liveMaxSpeed, CONFIG.liveMaxSpin); if (d.body.velocity.z > CONFIG.liveMaxUp) d.body.velocity.z = CONFIG.liveMaxUp; // (nothing shoots upward)
+    }
+    for (const d of live.dyn) { // knocks and landings (on the ground, another piece, into the logo): how suddenly it was stopped, as it touches something
+      // (the contact's own speed is read after the engine has already stopped it, so landings mostly went unheard. 2026-12-04, Eli)
+      if (!live.world.contacts.some(eq => (eq.bi === d.body || eq.bj === d.body) && eq.enabled)) continue;
+      const hit = d.body.velocity.vsub(d.pv).length();
+      if (hit > CONFIG.stackClatterMinSpeed && live.t - d.lastHit > CONFIG.stackClatterGapMs) { d.lastHit = live.t; window.clatterHit?.(contactKind(d.body, bodyVerts(d.body)), hit, 0, d.loud ? 1 : stackGain(hit)); d.loud = false; }
+    }
+  }
+  if (live.held) {
+    // come off the one in hand and lying below it: from now on it floats over (Eli: "it should be floating over")
+    const hb = live.held.body;
+    for (const d of live.dyn) {
+      if (d.off) continue;
+      if (live.world.contacts.some(eq => (eq.bi === d.body && eq.bj === hb) || (eq.bj === d.body && eq.bi === hb))) d.lastTouch = live.t;
+      else if (live.t - d.lastTouch > 150 && d.body.position.z < hb.position.z) { d.off = true; d.body.collisionFilterMask &= ~32; blocks[d.p.id].liveOff = true; }
+    }
+  }
+  if (!live.held && live.dyn.every(d => d.body.sleepState === CANNON.Body.SLEEPING)) liveEnd();
+}
+function liveEnd() { // everything has settled: each stays exactly as it lies until picked up
+  if (!live) return;
+  const { S, T } = units();
+  for (const d of live.dyn) {
+    const b = blocks[d.p.id], o = d.body; b.liveBody = null; b.liveOff = false;
+    const sx = o.position.x * S, sy = -o.position.y * S;
+    // (a runaway: it just lies flat where it is)
+    if (o.position.z * S > 4 * T || sx < 0 || sx > W || sy < 0 || sy > H) { b.drop = null; continue; }
+    b.drop = { frames: [o.position.x, o.position.y, o.position.z, o.quaternion.x, o.quaternion.y, o.quaternion.z, o.quaternion.w], hits: [], hit: 0, t0: performance.now() };
+  }
+  live = null;
+}
+function dropSim(p) {
+  const { S } = units(), { world, bm } = stackWorld(), pose = meshPose;
+  pieces.forEach(q => { // the others, where they lie now (pieces in their slots too: they fill the pocket flush with the ground)
+    if (q === p || drag?.piece === q || !blocks[q.id]) return;
+    const o = new CANNON.Body({ mass: 0, material: bm }); dropShape(q).forEach(sh => o.addShape(sh.shape, sh.offset)); pose(blocks[q.id].full, o); world.addBody(o);
+  });
+  const body = new CANNON.Body({ mass: 0.3, material: bm, linearDamping: 0.05, angularDamping: 0.1 }); dropShape(p).forEach(sh => body.addShape(sh.shape, sh.offset));
+  body.allowSleep = true; body.sleepSpeedLimit = 0.05; body.sleepTimeLimit = 0.25;
+  // where it was let go, level (the lean it had while dragged could bury a corner in the block below: the push-out flipped it), and above any block under it
+  const m = blocks[p.id].full, ax = new THREE.Vector3(1, 0, 0).applyQuaternion(m.quaternion), { T } = units(); let z = m.position.z;
+  pieces.forEach(q => { const o = blocks[q.id]; if (q === p || drag?.piece === q || !o) return; const om = o.full;
+    if (Math.hypot(om.position.x - m.position.x, om.position.y - m.position.y) < (q.bound + p.bound) * R) z = Math.max(z, om.position.z + T + 0.5); });
+  body.position.set(m.position.x / S, m.position.y / S, z / S); body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 0, 1), Math.atan2(ax.y, ax.x));
+  const v = p.sv || { x: 0, y: 0 }, k = CONFIG.dropCarry / S; let vx = v.x * k, vy = -v.y * k; const sp = Math.hypot(vx, vy); if (sp > CONFIG.dropMaxSpeed) { vx *= CONFIG.dropMaxSpeed / sp; vy *= CONFIG.dropMaxSpeed / sp; }
+  body.velocity.set(vx, vy, 0); // a little of how it was moving
+  world.addBody(body);
+  const frames = [], hits = [], max = Math.round(3 / STEP), verts = bodyVerts(body), vw = new CANNON.Vec3(), up = new CANNON.Vec3(), zUp = new CANNON.Vec3(0, 0, 1), { Tm } = units(); let lastHit = -99;
+  const contact = () => { // how it's touching: flat on a face, along an edge, or on a corner (as in the throw)
+    body.quaternion.vmult(zUp, up); if (Math.abs(up.z) > Math.cos(CONFIG.clatterFaceDeg * Math.PI / 180)) return 0;
+    const zs = verts.map(v => body.quaternion.vmult(v, vw).z).sort((a, b) => a - b); return zs[1] - zs[0] < CONFIG.clatterEdgeT * Tm ? 1 : 2;
+  };
+  for (let step = 0; step < max; step++) {
+    world.step(STEP);
+    if (step % REC === 0) {
+      frames.push(body.position.x, body.position.y, body.position.z, body.quaternion.x, body.quaternion.y, body.quaternion.z, body.quaternion.w);
+      const fi = frames.length / 7 - 1; let hit = 0; // each knock: on another block or the ground (2026-12-04, Eli: "soft clatter effects for when the pieces are dropped on eachother")
+      for (const eq of world.contacts) if ((eq.bi === body || eq.bj === body) && eq.enabled) hit = Math.max(hit, Math.abs(eq.getImpactVelocityAlongNormal()));
+      if (hit > CONFIG.stackClatterMinSpeed && fi - lastHit > 8) { hits.push([fi, hit, contact()]); lastHit = fi; }
+    }
+    if (body.sleepState === CANNON.Body.SLEEPING) break;
+  }
+  frames.push(body.position.x, body.position.y, body.position.z, body.quaternion.x, body.quaternion.y, body.quaternion.z, body.quaternion.w);
+  return { frames, hits };
+}
 
 window.Scene3D = {
   ok: false,
@@ -575,26 +857,62 @@ window.Scene3D = {
     return done;
   },
   // after the throw: ease from where physics left each block into its resting pose (no jump)
+  // grabbing a piece that has landed while others are still in the air (2026-12-04, Eli: "pick up and move blocks before the last one has fully landed")
+  landed(p, el) { return !plan || el - (p.delay || 0) >= p.flightMs; },
+  // the throw stops playing back; every piece still moving carries on in the live physics from exactly where it is, at the speed it was going
+  takeOver(el) {
+    if (!plan) return;
+    const dt = FRAME_MS / 1000;
+    pieces.forEach(p => {
+      const r = plan[p.id], b = blocks[p.id], tm = el - (p.delay || 0);
+      if (!r || !b || tm >= p.flightMs) return;
+      const F = r.frames, n = F.length / 7, i = Math.min(Math.max(Math.floor(tm / FRAME_MS), 0), n - 2), j = i + 1;
+      const v = new CANNON.Vec3((F[j * 7] - F[i * 7]) / dt, (F[j * 7 + 1] - F[i * 7 + 1]) / dt, (F[j * 7 + 2] - F[i * 7 + 2]) / dt);
+      const qa = new CANNON.Quaternion(F[i * 7 + 3], F[i * 7 + 4], F[i * 7 + 5], F[i * 7 + 6]), qb = new CANNON.Quaternion(F[j * 7 + 3], F[j * 7 + 4], F[j * 7 + 5], F[j * 7 + 6]);
+      const dq = qb.mult(qa.conjugate()); if (dq.w < 0) { dq.x = -dq.x; dq.y = -dq.y; dq.z = -dq.z; dq.w = -dq.w; }
+      const sh = Math.hypot(dq.x, dq.y, dq.z), k = sh > 1e-9 ? 2 * Math.atan2(sh, dq.w) / sh / dt : 0;
+      b.flyV = { v, w: new CANNON.Vec3(dq.x * k, dq.y * k, dq.z * k) };
+    });
+    plan = null; blend = null;
+  },
   endFlight(now) { blend = { start: now, from: blocks.map(b => { const m = b.full; return { p: m.position.clone(), q: m.quaternion.clone() }; }) }; plan = null; },
   // every other moment: the page says where each piece is (items: {p, s, a, ang, held}), and the 3D follows
   render({ items, look, now, logoScale = 1, flat = false }) {
     ensure(); paint(look);
     const { T } = units(), byId = new Map((items || []).map(it => [it.p.id, it]));
     const k = blend ? Math.min((now - blend.start) / CONFIG.swap3dMs, 1) : 1, ke = 1 - Math.pow(1 - k, 3);
+    liveStep(); // blocks riding on a picked-up one
+    const ck = crackK(), cKey = phase === 'cracking' ? ck : 'even'; // the cracks forming after the first click: they run out from the circle, widening; after that, even gaps
+    if (cKey !== crackShown) { crackShown = cKey; const hw = scaled(CONFIG.introGap3dPx ?? CONFIG.introGapPx) / 2 * R, wa = phase === 'cracking' ? crackWidth(hw, ck) : null; pieces.forEach(p => { const b = blocks[p.id]; if (b && b.inset) setInset(b, p, hw, wa); }); }
+    pieces.forEach(p => { const b = blocks[p.id]; if (b) b.full.children[0].visible = phase !== 'intro'; }); // before the click: one flat logo, no edge lines along the cuts
     pieces.forEach(p => {
       const i = p.id, b = blocks[i], it = byId.get(p.id);
       let x, y, z = T / 2, q, a = 1, inset;
-      if (it) {
+      // just picked up lying tipped or upside down: it turns upright in the hand instead of snapping (that looked like a jump to another spot)
+      if (it && it.held && !b.wasHeld) { const up = new THREE.Vector3(0, 0, 1).applyQuaternion(b.full.quaternion); if (up.z < 0.99) { b.pickQ = b.full.quaternion.clone(); b.pickT = now; } }
+      b.wasHeld = !!(it && it.held);
+      if (it && b.drop && it.held) b.drop = null; // picked up: back in the hand
+      if (it && b.liveBody && it.held) b.liveBody = null;
+      if (it && b.seat && !it.held) { // being pulled into its slot
+        const u = Math.min((now - b.seat.t0) / b.seat.ms, 1), e = u * u * u, s = toScreen(p.slot), zEnd = T / 2 - pocketD(T);
+        x = lerp(b.seat.p0.x, s.x, e); y = lerp(b.seat.p0.y, -s.y, e); z = lerp(b.seat.p0.z, zEnd, e); q = b.seat.q0.clone().slerp(zq(0), Math.min(1, u * 1.6)); a = it.a; inset = u >= 1;
+        b.h = z - T / 2; b.vh = 0; b.tx = b.ty = b.tvx = b.tvy = 0;
+        if (u >= 1) b.seat = null;
+      } else if (it && b.liveBody && !it.held) { // riding on a picked-up block: live physics
+        const { S } = units(), o = b.liveBody; x = o.position.x * S; y = o.position.y * S; z = o.position.z * S; q = new THREE.Quaternion(o.quaternion.x, o.quaternion.y, o.quaternion.z, o.quaternion.w); a = it.a; b.h = z - T / 2; b.vh = 0; b.tx = b.ty = b.tvx = b.tvy = 0; inset = false;
+      } else if (it && b.drop) { // dropped onto the other blocks: the physics fall plays back, and it stays as it landed
+        const f = frameAt(b.drop, now - b.drop.t0); x = f.x; y = f.y; z = f.z; q = f.q; a = it.a; b.h = z - T / 2; b.vh = 0; b.tx = b.ty = b.tvx = b.tvy = 0; inset = false;
+      } else if (it) {
         x = it.s.x; y = -it.s.y; q = zq(it.ang); a = it.a;
         const dt = b.t ? Math.min(now - b.t, 100) : 16; b.t = now;
         if (flat) { z += (p.air || 0) * CONFIG.flyHeight * T; b.h = 0; b.vh = 0; } // the scripted flight
         else { // held up; anything over the frame rides on top of its walls; in its slot, it sinks into the pocket; let go, it drops and bounces
-          const dep = pocketD(T), inPocket = dep > 0 && (phase === 'intro' || phase === 'snapping' || p.clicked);
+          const dep = pocketD(T), inPocket = dep > 0 && (phase === 'intro' || phase === 'cracking' || phase === 'snapping' || (p.clicked && !it.held)); // held over its spot: floats there until let go
           const want = dep ? 0 : overFrame(p, it.s.x, it.s.y, it.ang) ? 1 : 0;
           b.over = (b.over || 0) + (want - (b.over || 0)) * (1 - Math.exp(-dt / CONFIG.overFrameMs));
-          const target = inPocket ? -dep : Math.max(it.held ? (p.lift || 0) * CONFIG.liftHeight * T : 0, b.over * (CONFIG.logoWallHeight * T + 1));
+          const target = inPocket ? -dep : Math.max(it.held ? (p.lift || 0) * Math.max(CONFIG.liftHeight, (p.holdLevel || 0) + CONFIG.holdClearance) * T : (p.base || 0) * T, b.over * (CONFIG.logoWallHeight * T + 1)); // let go on another piece: rests on top of it (p.base blocks up)
           b.h = b.h || 0; b.vh = b.vh || 0;
-          if (phase === 'intro') { b.h = target; b.vh = 0; }
+          if (phase === 'intro' || phase === 'cracking') { b.h = target; b.vh = 0; }
           else if (target >= b.h) { b.vh = 0; b.h = b.h < 0 ? b.h + (target - b.h) * (1 - Math.exp(-dt / 40)) : target; if (target - b.h < 0.05) b.h = target; } // pulled out of the pocket: eases up
           else {
             const g = CONFIG.dropGravity * T / 1e6; // block-thicknesses/s² → px/ms²
@@ -611,8 +929,9 @@ window.Scene3D = {
           while (rem > 0) { const h = Math.min(rem, 4); b.tvx += (-w * w * (b.tx - tx) - 2 * zz * w * b.tvx) * h; b.tvy += (-w * w * (b.ty - ty) - 2 * zz * w * b.tvy) * h; b.tx += b.tvx * h; b.ty += b.tvy * h; rem -= h; }
           const deg = Math.hypot(b.tx, b.ty);
           if (deg > 0.01) { const wx = b.tx / deg, wy = -b.ty / deg; q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(-wy, wx, 0), deg * Math.PI / 180).multiply(q); }
+          if (b.pickQ) { const u = Math.min((now - b.pickT) / CONFIG.pickUprightMs, 1); if (!it.held || u >= 1) b.pickQ = null; else q = b.pickQ.clone().slerp(q, 1 - Math.pow(1 - u, 3)); }
         }
-        inset = phase === 'intro' || ((phase === 'play' || phase === 'snapping') && p.clicked && !(phase === 'snapping' && (p.gapE || 0) >= 0.5));
+        inset = phase === 'cracking' || ((phase === 'play' || phase === 'snapping') && p.clicked && !(phase === 'snapping' && (p.gapE || 0) >= 0.5));
       } else { // done: the whole logo, no cracks; it hops a little as it stitches together
         const s = toScreen(p.slot); x = s.x; y = -s.y; q = zq(0); inset = false; z -= pocketD(T);
         const ht = typeof settleStart === 'number' ? (now - settleStart) / CONFIG.stitchHopMs : 9;
@@ -629,8 +948,63 @@ window.Scene3D = {
     syncGhosts(now, look, logoScale);
     draw();
   },
-  reset() { plan = null; blend = null; prepare(); },
+  reset() { plan = null; blend = null; live = null; blocks.forEach(b => { if (b) { b.drop = null; b.liveBody = null; b.seat = null; } }); prepare(); },
+  // let go on top of the other blocks: work out its fall with real physics (2026-12-04, Eli: "if it wouldnt balance, have it tilt and fall off")
+  drop(p) { if (!blocks[p.id]) return false; const { frames, hits } = dropSim(p); blocks[p.id].drop = { frames, hits, hit: 0, t0: performance.now() }; return true; },
+  // let go while blocks ride on it: it joins their live physics (falls, and they with it) instead of its own worked-out drop. true if so
+  released(p) { // let go. Into its slot: it drops in on its own (and is solid there from then on); anywhere else: it falls for real. true: falling for real
+    if (!live || !live.held || live.held.p !== p) return false;
+    const hb = live.held.body, b = blocks[p.id], { S, T } = units();
+    // it can land on any of them now
+    live.dyn.forEach(d => { d.body.collisionFilterMask = -1; d.off = false; blocks[d.p.id].liveOff = false; });
+    if (p.clicked) {
+      live.world.removeBody(hb);
+      const o = new CANNON.Body({ mass: 0, material: live.bm }); addShapes(o, p);
+      const s = toScreen(p.slot); o.position.set(s.x / S, -s.y / S, (T / 2 - pocketD(T)) / S); live.world.addBody(o);
+      live.held = null; live.dyn.forEach(d => d.body.wakeUp()); return false;
+    }
+    const v = hb.velocity, k = CONFIG.dropCarry, sp = Math.hypot(v.x, v.y) * k, m = sp > CONFIG.dropMaxSpeed ? CONFIG.dropMaxSpeed / sp : 1;
+    hb.type = CANNON.Body.DYNAMIC; hb.mass = 0.3; hb.updateMassProperties(); hb.linearDamping = CONFIG.stackDamping; hb.angularDamping = CONFIG.stackSpinDamping;
+    hb.allowSleep = true; hb.sleepSpeedLimit = 0.08; hb.sleepTimeLimit = 0.2;
+    hb.velocity.set(v.x * k * m, v.y * k * m, 0); hb.angularVelocity.set(0, 0, 0);
+    const ax = hb.quaternion.vmult(new CANNON.Vec3(1, 0, 0)); hb.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 0, 1), Math.atan2(ax.y, ax.x));
+    hb.wakeUp(); b.drop = null; b.liveBody = hb; live.dyn.push({ p, body: hb, lastHit: -1e9, lastTouch: 0, off: false }); live.held = null; return true;
+  },
+  // where a dropped block is (logo units, page angle) while its fall plays and after: null when it isn't one. Comes to rest flat: handed back (done, flat)
+  dropPose(p) {
+    const b = blocks[p.id]; if (b && b.liveBody) { const o = b.liveBody, { S } = units(), ax = o.quaternion.vmult(new CANNON.Vec3(1, 0, 0)); return { pos: toLogo(o.position.x * S, -o.position.y * S), angle: -Math.atan2(ax.y, ax.x), done: false, flat: false, z: o.position.z * S, up: o.quaternion.vmult(new CANNON.Vec3(0, 0, 1)).z }; }
+    const d = b && b.drop; if (!d) return null;
+    const ms = performance.now() - d.t0, n = d.frames.length / 7, f = frameAt(d, ms), done = ms >= (n - 1) * FRAME_MS;
+    while (d.hit < d.hits.length && d.hits[d.hit][0] * FRAME_MS <= ms) { const h = d.hits[d.hit++]; window.clatterHit?.(h[2], h[1], 0, stackGain(h[1])); } // its knocks, soft
+    const ax = new THREE.Vector3(1, 0, 0).applyQuaternion(f.q), up = new THREE.Vector3(0, 0, 1).applyQuaternion(f.q), flat = up.z > 0.995;
+    // (it stays where the physics left it until picked up: in the pocket, on top of another, or leaning)
+    return { pos: toLogo(f.x, -f.y), angle: -Math.atan2(ax.y, ax.x), done, flat, z: f.z, up: up.z };
+  },
+  // a block picked up: anything leaning on the others drops again, fresh (what held it up may be gone)
+  // pulled into its slot (2026-12-04, Eli: "an animation for it sliding in as if theres like some force pushing it in"): out of the physics,
+  // solid in its slot there from now on, and drawn sliding from where it lay into place, speeding up as it goes
+  seat(p, ms) {
+    const b = blocks[p.id]; if (!b) return;
+    if (live) {
+      const k = live.dyn.findIndex(d => d.p === p);
+      if (k >= 0) { live.world.removeBody(live.dyn[k].body); live.dyn.splice(k, 1); }
+      const { S, T } = units(), o = new CANNON.Body({ mass: 0, material: live.bm }); addShapes(o, p);
+      const s = toScreen(p.slot); o.position.set(s.x / S, -s.y / S, (T / 2 - pocketD(T)) / S); live.world.addBody(o);
+      live.dyn.forEach(d => d.body.wakeUp());
+    }
+    b.drop = null; b.liveBody = null; b.seat = { p0: b.full.position.clone(), q0: b.full.quaternion.clone(), t0: performance.now(), ms };
+  },
+  clearDrop(p) { const b = blocks[p.id]; if (b) { b.drop = null; b.liveBody = null; } },
+  jostle(strength) { // a loud hit on the piece in hand: what sits on it gets a little knock, up and to a random side
+    if (!live || !live.held) return;
+    const v = CONFIG.jostleSpeed * strength;
+    for (const d of live.dyn) { if (d.off) continue; const a = Math.random() * 2 * Math.PI; d.body.wakeUp(); d.body.velocity.x += Math.cos(a) * v * 0.4; d.body.velocity.y += Math.sin(a) * v * 0.4; d.body.velocity.z += v; }
+  },
+  pickedUp(p) { // a fresh live world: everything stays exactly where it is, p is in hand
+    if (live) liveEnd();
+    liveBuild(p);
+  },
   _sim: (p, vh) => simulate(p, { vh }), // for testing
-  _debug: () => ({ blocks, camera, THREE, simulate, makePlan }),
+  _debug: () => ({ blocks, camera, THREE, simulate, makePlan, insetPoints, outlinePoints, live, dropShape: q => (q._dropShapeS = null, dropShape(q)), dropSim }),
 };
 try { build(); window.Scene3D.ok = true; prepare(); } catch (err) { console.warn('3D unavailable, using the flat pieces', err); if (renderer) renderer.domElement.style.display = 'none'; }
