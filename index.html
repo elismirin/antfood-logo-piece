@@ -31,7 +31,7 @@
 <canvas id="c"></canvas>
 <canvas id="top"></canvas>
 <div id="debug"></div>
-<div id="prompt" class="words">Click the logo</div>
+<div id="prompt" class="words hidden">Click the logo</div>
 <div id="endnote" class="words hidden">[end: wall of sound, then opens into the website] · click to restart</div>
 <div id="demo" class="corner">For demo use only</div>
 <div id="keys" class="corner">
@@ -95,6 +95,7 @@ const CONFIG = {
   pulseEaseInMs: 1500,        // grows gently from still to the full pulse
   introGap3dPx: 9,           // the same cracks with the 3D blocks: wider, since the blocks' sides fill in part of the gap
   loopsStartAfterMs: 250,     // ...the four piece loops start (silent) this long after the first click
+  showPrompt: false,          // the "Click the logo" words under the logo at the start (off: 2026-12-04, Eli)
   crackMs: 500,              // first click: the cracks open up from nothing to full width over this long (before that the logo is one flat shape) (2026-12-04, Eli)
   crackTaper: 0.2,            // ...running out from the circle: this narrow at the circle (share of the width at the logo's edge)...
   crackTipLength: 0.25,       // ...with a tapering tip this long at the front (share of the crack's length)...
@@ -1464,7 +1465,7 @@ function draw(now) {
   }
 
   // words: big type, faded in and out (HTML on top of the canvas)
-  setClass(promptEl, 'hidden', phase !== 'intro' && phase !== 'cracking');
+  setClass(promptEl, 'hidden', !CONFIG.showPrompt || (phase !== 'intro' && phase !== 'cracking'));
   setClass(endEl, 'hidden', !(phase === 'done' && now - phaseStart > 600));
 
   if (vc && locked()) { // the drawn cursor while the real one is hidden
