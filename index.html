@@ -135,6 +135,14 @@ const CONFIG = {
   phys3dSpin: 5,              // how fast it spins flat, radians/s
   phys3dFriction: 0.35,       // ground friction: lower = skitters farther
   phys3dBounce: 0.3,          // ground bounciness: 0 = dead, 1 = superball
+  knockBounce: 0.5,           // pieces knocking into each other mid-throw: how bouncy (0 = dead, 1 = superball) (2026-12-04, Eli)
+  knockFriction: 0.3,         // ...how grippy
+  knockMinSpeed: 0.3,         // ...and a knock this hard (m/s) or harder plays a clatter
+  knockContact: 2,            // ...which clatter: 0 Face, 1 Edge, 2 Corner
+  knockVolume: 0.8,           // ...and how loud
+  heavyLandSpeed: 4.5,        // heavy landing: once a piece near the ground is moving slower than this (m/s, fastest point), the ground goes dead for it: no more hops, it just tips over and settles. Higher = sooner. 0 = off (2026-12-03, Eli)
+  heavyFlatDeg: 8,             // ...and when its face meets the ground (within this many degrees of flat) it lands dead: no rocking, slide slowed
+  heavySlide: 0.5,             // ...and keeps this much of its sideways slide
   phys3dGroundStiffness: 1e6, // how soft the ground is under the blocks (lower = softer)
   phys3dMaxMs: 4000,          // stop the throw by this long even if it hasn't settled
   phys3dTries: 120,           // re-throws per piece until it lands right side up in an allowed spot (else: flat flight)
@@ -215,6 +223,12 @@ const CONFIG = {
   // Shockwave at the explosion: a ring expands from the logo and pushes the dots outward as it passes
   impactMs: 900,              // a piece striking the ground sends ripples out, like water: they start as the shape where it touches the ground and spread over this long...
   impactMinSpeed: 0.6,        // ...for hits at least this hard (m/s)
+  clatterFaceDeg: 10,         // the clatter sound's contact: a hit within this many degrees of flat is a Face hit...
+  clatterEdgeT: 0.15,         // ...else an Edge hit when two corners come down together (within this many block-thicknesses), else a Corner hit
+  rollMinSpeed: 0.5,          // a piece tipping over an edge (edge on the ground, turning) plays an Edge clatter when its far side swings at least this fast (m/s)...
+  rollGapFrames: 18,          // ...at most once per this many frames (1/120 s each) per piece
+  rollVolume: 0.6,            // ...at this share of a hit's volume
+  faceRippleMinSpeed: 1.5,    // ...and the final thud onto its face always ripples (the whole face's outline), at least as big as a hit this hard
   impactMinPx: 22, impactMaxPx: 70, impactFullSpeed: 3, // ...this far out (farther for harder hits, full distance at this speed)
   impactOpacity: 0.3, impactWidthPx: 1.4, impactRings: 3, impactRingGapMs: 110,
   rippleSquishT: 0.25,        // ...starting from where the piece meets the ground: the ground gives this much (block-thicknesses, more on hard hits), and the ripple starts from that contact shape
@@ -383,6 +397,8 @@ const AUDIO = {
     clickIn: 'event:/ReleaseInLogo', // a piece clicks into its spot
     clickOut: null,            // a piece unclicks from its spot (path to come from Eli)
     drop: 'event:/drop pop',   // a piece is let go outside its spot
+    clatter: 'event:/clatter', // a piece hits the ground in the throw. Parameter `contact`: Face / Edge / Corner
+    scrape: null,              // off for now (2026-12-04, Eli: the pieces mostly bounce, hardly slide). Was 'event:/Scrape': a piece sliding along the ground (looping, one per piece). Parameter `Speed` 0-1
     stitch: null,              // the last piece goes in and the cracks stitch together (path to come from Eli)
     layer5: null,              // the fifth layer: comes in on the next measure after the logo is complete (path to come from Eli)
     layer1: 'event:/top left',        // top-left piece's loop (piece 1)
@@ -399,6 +415,10 @@ const AUDIO = {
   layerFadeOutMs: 300,     // piece index → its looping layer. Plays while held; keeps playing if it's clicked in when let go
   downbeatLayer: 2,  // the bass loop (BottomRightLoop, lower-right piece): a ghost on the 1 of every measure, whatever the audio level. null = off
   bufferSize: 512, // samples per block (2 blocks). 512 ≈ 21 ms delay, 1024 ≈ 43 ms, 2048 ≈ 85 ms
+  clatterQuiet: 0.35,      // clatter volume for the softest hit (the hardest is full), so soft taps sit back
+  clatterFullSpeed: 3,     // ...full volume from a hit this hard (m/s)
+  scrapeFullSpeed: 1.5,    // Scrape's Speed = 1 at this sliding speed (m/s); slides peak around 0.5-1.2
+  scrapeSmooth: 0.35,      // how quickly Speed follows the slide each frame (1 = instantly)
   status: 'loading…', system: null, desc: {},
 };
 async function initAudio() {
@@ -579,6 +599,30 @@ document.addEventListener('keydown', unlockAudio, true);
 // Sounds asked for before FMOD has finished loading (a quick first click on the hosted page) wait, and play once it's ready if still recent
 AUDIO.pending = [];
 function playPending() { const now = performance.now(); for (const { key, at } of AUDIO.pending.splice(0)) if (now - at < 1500) playOneShot(key); }
+// the throw's sounds (called by the 3D scene as it plays the throw back)
+const CONTACT_LABELS = ['Face', 'Edge', 'Corner'];
+window.clatterHit = (contact, speed, x, gain = 1) => { // a piece strikes the ground: contact 0 face, 1 edge, 2 corner
+  const d = AUDIO.desc.clatter; if (!AUDIO.system || !d) return; // (too late to catch up if FMOD isn't ready)
+  try {
+    const inst = d.createInstance();
+    inst.setParameterByName('contact', contact, true);
+    const k = Math.min(speed / AUDIO.clatterFullSpeed, 1); inst.setVolume((AUDIO.clatterQuiet + (1 - AUDIO.clatterQuiet) * k) * gain);
+    inst.start(); inst.release(); AUDIO.system.update();
+    AUDIO.lastClatter = CONTACT_LABELS[contact] + ' ' + speed.toFixed(1);
+  } catch (e) { console.warn('clatter', e); }
+};
+const scrapes = {}; // piece id → { inst, v, seen }
+window.scrapeAt = (id, slideSpeed) => { // each frame of the throw: how fast this piece is sliding (m/s, 0 = not sliding)
+  const d = AUDIO.desc.scrape; if (!AUDIO.system || !d) return;
+  const want = Math.min(slideSpeed / AUDIO.scrapeFullSpeed, 1); let sc = scrapes[id];
+  if (!sc && want > 0.03) { try { const inst = d.createInstance(); inst.setParameterByName('Speed', 0, true); inst.start(); sc = scrapes[id] = { inst, v: 0 }; } catch (e) { return; } }
+  if (!sc) return;
+  sc.seen = performance.now(); sc.v += (want - sc.v) * AUDIO.scrapeSmooth;
+  try { sc.inst.setParameterByName('Speed', sc.v, false); } catch (e) {}
+  if (want === 0 && sc.v < 0.01) stopScrape(id);
+};
+function stopScrape(id) { const sc = scrapes[id]; if (!sc) return; delete scrapes[id]; try { sc.inst.stop(AUDIO.FMOD.STUDIO_STOP_ALLOWFADEOUT); sc.inst.release(); } catch (e) {} }
+setInterval(() => { const now = performance.now(); for (const id in scrapes) if (now - scrapes[id].seen > 150) stopScrape(id); }, 100); // the throw got cut short (a piece grabbed, a restart): stop its slide
 function playOneShot(key) {
   if (!AUDIO.system) { AUDIO.pending.push({ key, at: performance.now() }); return; }
   const d = AUDIO.desc[key]; if (!d) return;
@@ -725,7 +769,7 @@ function darken(g) {
 // the throw styles: each overrides these physics settings (L switches between them)
 const THROWS = {
   high: { phys3dUp: 4.0, phys3dOut: 1.4, phys3dTumble: 9, phys3dSpin: 5, phys3dFriction: 0.35, phys3dBounce: 0.3, edgeBounce: false, groundDelayMs: 0 },
-  low:  { phys3dUp: 2.2, phys3dOut: 6.0, phys3dTumble: 7, phys3dSpin: 10, phys3dFriction: 0.1, phys3dBounce: 0.95, edgeBounce: true, groundDelayMs: 60 }, // edgeBounce: invisible walls at the screen edges to bounce back off
+  low:  { phys3dUp: 2.0, phys3dOut: 5.0, phys3dTumble: 5, phys3dSpin: 7, phys3dFriction: 0.3, phys3dBounce: 0.75, edgeBounce: true, groundDelayMs: 60 }, // edgeBounce: invisible walls at the screen edges to bounce back off
 };
 Object.assign(CONFIG, THROWS[CONFIG.throwStyle]);
 const LOOKS = {

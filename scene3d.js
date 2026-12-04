@@ -90,7 +90,8 @@ function trapOut(w) {
 }
 const v2 = pts => pts.map(q => new THREE.Vector2(q.x, -q.y)); // screen px → world (y up)
 
-// ---- physics: one piece at a time (pieces don't hit each other; outcomes that would overlap are thrown away) ----
+// ---- physics: one piece at a time. Each piece's throw has the pieces worked out before it in it as solid moving obstacles
+// (playing back their own throws), so it bounces off them; they don't react to it. Outcomes that would overlap at rest are thrown away ----
 function staticBox(world, mat, cx, cy, cz, hx, hy, hz, yaw = 0, group = 1) {
   const b = new CANNON.Body({ mass: 0, material: mat, shape: new CANNON.Box(new CANNON.Vec3(hx, hy, hz)), collisionFilterGroup: group });
   b.position.set(cx, cy, cz); b.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 0, 1), yaw); world.addBody(b);
@@ -138,7 +139,22 @@ function simulate(p, tries) {
   hp.forEach(([x, y]) => verts.push(new CANNON.Vec3(x, y, Tm / 2)));
   faces.push([...Array(n).keys()].map(i => n + i)); faces.push([...Array(n).keys()].reverse());
   for (let i = 0; i < n; i++) { const j = (i + 1) % n; faces.push([i, j, n + j, n + i]); }
-  const body = new CANNON.Body({ mass: 0.3, material: blockMat, shape: new CANNON.ConvexPolyhedron({ vertices: verts, faces }), linearDamping: 0.02, angularDamping: 0.06 });
+  const shape = new CANNON.ConvexPolyhedron({ vertices: verts, faces });
+  const body = new CANNON.Body({ mass: 0.3, material: blockMat, shape, linearDamping: 0.02, angularDamping: 0.06, collisionFilterGroup: 16 }); // group 16: the thrown piece
+  // the pieces already worked out (group 8), knocking into this one: each only once the two have come apart (they start packed together in the logo)
+  world.addContactMaterial(new CANNON.ContactMaterial(blockMat, blockMat, { friction: CONFIG.knockFriction, restitution: CONFIG.knockBounce }));
+  const myDelay = tries.delay || 0;
+  const obs = (tries.others || []).map(o => { const k = new CANNON.Body({ mass: 0, type: CANNON.Body.KINEMATIC, material: blockMat, shape: o.shape, collisionFilterGroup: 8, collisionFilterMask: 16 }); world.addBody(k); k.collisionResponse = false; return { k, o, lead: (myDelay - o.delay) / STEP, end: o.frames.length / 7 * REC, armed: false }; });
+  const qa = new CANNON.Quaternion(), qb = new CANNON.Quaternion(), dq = new CANNON.Quaternion();
+  const placeObs = (step) => obs.forEach(({ k, o, lead }) => { // where that piece is at this moment of its own throw, and how it's moving
+    const F = o.frames, n = F.length / 7, f = Math.min(Math.max((step + lead) / REC, 0), n - 1), i = Math.floor(f), j = Math.min(i + 1, n - 1), u = f - i, dt = REC * STEP;
+    k.position.set(F[i * 7] + (F[j * 7] - F[i * 7]) * u, F[i * 7 + 1] + (F[j * 7 + 1] - F[i * 7 + 1]) * u, F[i * 7 + 2] + (F[j * 7 + 2] - F[i * 7 + 2]) * u);
+    k.velocity.set((F[j * 7] - F[i * 7]) / dt, (F[j * 7 + 1] - F[i * 7 + 1]) / dt, (F[j * 7 + 2] - F[i * 7 + 2]) / dt);
+    qa.set(F[i * 7 + 3], F[i * 7 + 4], F[i * 7 + 5], F[i * 7 + 6]); qb.set(F[j * 7 + 3], F[j * 7 + 4], F[j * 7 + 5], F[j * 7 + 6]); qa.slerp(qb, u, k.quaternion);
+    qa.conjugate(dq); qb.mult(dq, dq); if (dq.w < 0) { dq.x = -dq.x; dq.y = -dq.y; dq.z = -dq.z; dq.w = -dq.w; }
+    const sh = Math.hypot(dq.x, dq.y, dq.z), ang = 2 * Math.atan2(sh, dq.w), m = sh > 1e-9 ? ang / sh / dt : 0;
+    k.angularVelocity.set(dq.x * m, dq.y * m, dq.z * m);
+  });
   body.allowSleep = true; body.sleepSpeedLimit = 0.06; body.sleepTimeLimit = 0.2;
   const s = toScreen(p.slot);
   body.position.set(s.x / S, -s.y / S, Tm / 2 + 0.001);
@@ -148,33 +164,74 @@ function simulate(p, tries) {
   const ta = rnd() * Math.PI * 2, spin = CONFIG.phys3dTumble * (0.7 + rnd() * 0.6);
   body.angularVelocity.set(Math.cos(ta) * spin, Math.sin(ta) * spin, (rnd() < 0.5 ? -1 : 1) * CONFIG.phys3dSpin * (0.6 + rnd() * 0.8));
   const groundAt = Math.round((CONFIG.groundDelayMs || 0) / 1000 / STEP), frameAt = Math.round(0.1 / STEP);
-  body.collisionFilterMask = 1 | (groundAt ? 0 : 4); // the logo's frame doesn't count yet: the block pops straight up out of its socket first (and, with a hard spin, clear of the ground)
+  body.collisionFilterMask = 1 | 8 | (groundAt ? 0 : 4); // the logo's frame doesn't count yet: the block pops straight up out of its socket first (and, with a hard spin, clear of the ground)
   world.addBody(body);
-  const frames = [], presses = [], hits = []; let firstHit = -1, restAt = -1, lastHit = -99; // hits: [frame, x, y, speed] where it struck the ground
+  const frames = [], presses = [], hits = [], slide = [], rolls = []; let lastRoll = -99, rolling = false; let groundOn = !groundAt; let firstHit = -1, restAt = -1, lastHit = -99, knocks = [], lastKnock = -99, sleepFrom = -1; // knocks: [frame, speed] it struck another piece; // rolls: [frame, speed] a piece tipping over one of its edges while touching the ground (not a strike). hits: [frame, x, y, speed, contact, thud] where it struck the ground. contact: 0 face, 1 edge, 2 corner (for the clatter sound); thud: 1 for the final thud onto its face. slide: how fast it's sliding along the ground (m/s), each recorded frame
+  const vw = new CANNON.Vec3(), zUp = new CANNON.Vec3(0, 0, 1), upC = new CANNON.Vec3();
+  const contactNow = () => { // how it's touching the ground: flat on a face, along an edge, or on a corner
+    body.quaternion.vmult(zUp, upC); if (Math.abs(upC.z) > Math.cos(CONFIG.clatterFaceDeg * Math.PI / 180)) return 0;
+    const zs = verts.map(v => body.quaternion.vmult(v, vw).z).sort((a, b) => a - b);
+    return zs[1] - zs[0] < CONFIG.clatterEdgeT * Tm ? 1 : 2; // two corners down together: an edge
+  };
   const maxSteps = Math.round(CONFIG.phys3dMaxMs / 1000 / STEP);
+  // heavy landing: once a piece near the ground is moving slower than heavyLandSpeed (at any angle), the ground stops
+  // being bouncy for it, so the tip-over at the end can't hop. When its face then meets the ground (within heavyFlatDeg
+  // of flat) it lands dead: the weight soaks up the tip, and its slide slows.
+  const zAx = new CANNON.Vec3(0, 0, 1), upNow = new CANNON.Vec3(), flatSin = Math.sin((CONFIG.heavyFlatDeg ?? 12) * Math.PI / 180); // 0: never (off)
+  const reach = Math.max(...hp.map(([x, y]) => Math.hypot(x, y))), cm = world.contactmaterials[0]; let thud = -1, thudDone = false, faceV = -1; // faceV: the face landing still to be recorded (its speed)
   for (let step = 0; step < maxSteps; step++) {
+    if (CONFIG.heavyLandSpeed > 0 && groundOn) {
+      body.quaternion.vmult(zAx, upNow);
+      const tiltSin = Math.sqrt(Math.max(0, 1 - upNow.z * upNow.z)), low = body.position.z - Tm / 2 * Math.abs(upNow.z) - reach * tiltSin; // its lowest point, roughly
+      const w = body.angularVelocity, fast = Math.hypot(body.velocity.x, body.velocity.y, body.velocity.z) + Math.hypot(w.x, w.y) * reach; // fastest a point is moving
+      if (thud < 0 && low < 0.02 && fast < CONFIG.heavyLandSpeed) { thud = step; cm.restitution = 0; } // dead ground from here on
+      if (thud >= 0 && !thudDone && tiltSin < flatSin && low < 0.004) { // the face meets the ground
+        thudDone = true; faceV = Math.max(0, -body.velocity.z) + Math.hypot(w.x, w.y) * reach; w.x = 0; w.y = 0; if (body.velocity.z > 0) body.velocity.z = 0;
+        body.velocity.x *= CONFIG.heavySlide; body.velocity.y *= CONFIG.heavySlide; w.z *= CONFIG.heavySlide;
+      }
+    }
+    if (obs.length) placeObs(step);
     world.step(STEP);
-    if (step === groundAt) body.collisionFilterMask |= 4;
+    for (const b of obs) if (!b.armed && step + b.lead > 0 && !world.contacts.some(eq => (eq.bi === b.k || eq.bj === b.k))) b.k.collisionResponse = b.armed = true; // apart now: solid to each other from here on
+    if (!groundOn && step >= groundAt) { // the ground comes on once the whole block is above it (switching it on with a corner underneath would shove the block out: a false hit, and a kick)
+      const lowest = Math.min(...verts.map(v => body.quaternion.vmult(v, vw).z)) + body.position.z;
+      if (lowest > 0.001 || step >= groundAt + Math.round(0.3 / STEP)) { body.collisionFilterMask |= 4; groundOn = true; }
+    }
     if (step === frameAt) body.collisionFilterMask |= 2; // clear of it now
     if (step % REC === 0) {
       frames.push(body.position.x, body.position.y, body.position.z, body.quaternion.x, body.quaternion.y, body.quaternion.z, body.quaternion.w);
       const pr = [];
       for (const eq of world.contacts) {
-        const me = eq.bi === body ? 'i' : eq.bj === body ? 'j' : null; if (!me) continue;
+        const me = eq.bi === body ? 'i' : eq.bj === body ? 'j' : null; if (!me || !eq.enabled) continue;
         const other = me === 'i' ? eq.bj : eq.bi, r = me === 'i' ? eq.ri : eq.rj, hit = Math.abs(eq.getImpactVelocityAlongNormal());
         if (firstHit < 0 && hit > 0.4) firstHit = frames.length / 7 - 1;
+        if (other.collisionFilterGroup === 8 && hit > CONFIG.knockMinSpeed && frames.length / 7 - 1 - lastKnock > 8) { lastKnock = frames.length / 7 - 1; knocks.push([lastKnock, hit]); } // knocked into another piece
         if (other !== groundBody) continue; // dents only in the ground
         pr.push((body.position.x + r.x) * S, -(body.position.y + r.y) * S, hit);
       }
       presses.push(pr);
+      slide.push(pr.length ? Math.hypot(body.velocity.x, body.velocity.y) : 0);
       const fi = frames.length / 7 - 1; let best = -1; for (let k = 2; k < pr.length; k += 3) if (best < 0 || pr[k] > pr[best + 2]) best = k - 2;
-      if (best >= 0 && pr[best + 2] > CONFIG.impactMinSpeed && fi - lastHit > 8) { hits.push([fi, pr[best], pr[best + 1], pr[best + 2]]); lastHit = fi; } // a fresh strike (not the same one carrying on)
+      if (best >= 0 && pr[best + 2] > CONFIG.impactMinSpeed && fi - lastHit > 8) { hits.push([fi, pr[best], pr[best + 1], pr[best + 2], contactNow(), 0]); lastHit = fi; } // a fresh strike (not the same one carrying on)
+      if (faceV >= 0) { // the final thud onto its face: always a ripple, the whole face's outline (it replaces a strike just before it, so there's one ripple, not two)
+        if (hits.length && fi - lastHit <= 8) hits.pop();
+        hits.push([fi, body.position.x * S, -body.position.y * S, Math.max(faceV, CONFIG.faceRippleMinSpeed), 0, 1]); lastHit = fi; faceV = -1; // a face hit, and the final thud
+      }
+      { // rolling over an edge: an edge on the ground, turning about it (not just struck)
+        const w = body.angularVelocity, spin = Math.hypot(w.x, w.y) * reach; // how fast its far side swings over (m/s)
+        const now = pr.length > 0 && spin > CONFIG.rollMinSpeed && contactNow() === 1;
+        if (now && !rolling && lastHit >= 0 && fi - lastHit > 6 && fi - lastRoll > CONFIG.rollGapFrames) { rolls.push([fi, spin]); lastRoll = fi; }
+        rolling = now;
+      }
     }
-    if (body.sleepState === CANNON.Body.SLEEPING) { restAt = frames.length / 7 - 1; break; }
+    if (body.sleepState === CANNON.Body.SLEEPING) { // at rest; stop once the other pieces have stopped too (one could still knock into it)
+      if (sleepFrom < 0) sleepFrom = frames.length / 7 - 1;
+      if (obs.every(b => step + b.lead >= b.end)) { restAt = sleepFrom; break; }
+    } else sleepFrom = -1;
   }
   const up = body.quaternion.vmult(new CANNON.Vec3(0, 0, 1)), ax = body.quaternion.vmult(new CANNON.Vec3(1, 0, 0));
   const end = toLogo(body.position.x * S, -body.position.y * S);
-  return { frames, presses, hits, firstHit, restAt, flat: up.z > 0.995, end, yaw: Math.atan2(ax.y, ax.x), travel: Math.hypot(end.x - p.slot.x, end.y - p.slot.y) };
+  return { frames, presses, hits, slide, rolls, knocks, shape, delay: myDelay, firstHit, restAt, thud: thud < 0 ? -1 : Math.floor(thud / REC), flat: up.z > 0.995, end, yaw: Math.atan2(ax.y, ax.x), travel: Math.hypot(end.x - p.slot.x, end.y - p.slot.y) };
 }
 // the piece (center s, turned ang clockwise) clear of the logo and its frame: none of it inside, the logo not under it
 function offLogo(p, s, ang) {
@@ -209,9 +266,9 @@ function makePlan() {
     const s = toScreen(p.slot), ang = Math.atan2(-p.slot.y, p.slot.x), ux = Math.cos(ang), uy = -Math.sin(ang), e = edge();
     const tx = ux > 0 ? (W - e - s.x) / ux : ux < 0 ? (e - s.x) / ux : Infinity, ty = uy > 0 ? (H - e - s.y) / uy : uy < 0 ? (e - s.y) / uy : Infinity;
     const far = Math.min(tx, ty) / R, want = CONFIG.minSlotDistInRadii + (far - CONFIG.minSlotDistInRadii) * (0.25 + Math.random() * 0.5);
-    let vh = CONFIG.phys3dOut, best = null, firstFlat = null;
+    let vh = CONFIG.phys3dOut, best = null, firstFlat = null; const delay = Math.random() * (CONFIG.explodeStaggerMs || 0) / 1000; // when it leaves (s after the click)
     for (let k = 0; k < CONFIG.phys3dTries; k++) {
-      const r = simulate(p, { vh });
+      const r = simulate(p, { vh, delay, others: placed });
       if (okSpot(p, r, placed)) { best = r; break; }
       if (r.flat && r.restAt >= 0 && (!firstFlat || Math.abs(Math.sin(r.yaw / 2)) > Math.abs(Math.sin(firstFlat.yaw / 2)))) { const q = toScreen(r.end), e = edge(); if ((CONFIG.screenWall ? (q.x > e && q.x < W - e && q.y > e && q.y < H - e) : onScreen(p, q, -r.yaw)) && offLogo(p, q, -r.yaw)) firstFlat = r; } // fallback: the most-turned one that's flat, on screen and off the logo
       if (r.restAt >= 0 && !CONFIG.edgeBounce) vh *= Math.min( // (bouncing off the edges: always full power)
@@ -411,14 +468,14 @@ function footShade(pts, dir, z) {
 // where a ripple starts: the shape where the block meets the ground at that frame of the throw (screen px).
 // The ground gives a little (squish): it's the part of the block within `squish` px of its lowest point, seen from above.
 // Flat landing = the whole piece; on an edge = a sliver along it; on a corner = a small triangle.
-function footprint(p, r, i, speed) {
+function footprint(p, r, i, speed, whole) { // whole: the final thud onto its face, the full face
   const F = r.frames, { S, T } = units(), q = new THREE.Quaternion(F[i * 7 + 3], F[i * 7 + 4], F[i * 7 + 5], F[i * 7 + 6]);
   const e = new THREE.Matrix4().makeRotationFromQuaternion(q).elements, px = F[i * 7] * S, py = F[i * 7 + 1] * S;
   if (p._ptsR !== R) { p._pts = outlinePoints(p); p._ptsR = R; }
   const pts = p._pts.map(o => ({ u: o.x, v: -o.y })); // the outline in the block's own frame (y up)
   const ws = e[10] >= 0 ? -T / 2 : T / 2; // which face is underneath
   const low = q2 => e[2] * q2.u + e[6] * q2.v + e[10] * ws; // height of the block's underside at that spot (relative)
-  const zMin = Math.min(...pts.map(low)), squish = CONFIG.rippleSquishT * T * (0.5 + 0.5 * Math.min(speed / CONFIG.impactFullSpeed, 1));
+  const zMin = Math.min(...pts.map(low)), squish = whole ? Infinity : CONFIG.rippleSquishT * T * (0.5 + 0.5 * Math.min(speed / CONFIG.impactFullSpeed, 1));
   const inside = q2 => low(q2) <= zMin + squish, out = []; // keep the part within `squish` of the lowest point (one straight cut through the outline)
   for (let k = 0; k < pts.length; k++) {
     const a = pts[k], b = pts[(k + 1) % pts.length], ia = inside(a), ib = inside(b);
@@ -484,7 +541,7 @@ window.Scene3D = {
     pieces.forEach(p => {
       const r = plan[p.id];
       let a = -r.yaw; a = Math.atan2(Math.sin(a), Math.cos(a)); // where it ends up is its scattered spot; its resting turn is its start angle
-      p._hit = 0; p.target = r.end; p.startAngle = a; p.startDist = Math.max(Math.hypot(r.end.x - p.slot.x, r.end.y - p.slot.y), 1e-3);
+      p._hit = 0; p._roll = 0; p._knock = 0; p.delay = r.delay * 1000; p.target = r.end; p.startAngle = a; p.startDist = Math.max(Math.hypot(r.end.x - p.slot.x, r.end.y - p.slot.y), 1e-3);
       p.flightMs = (r.restAt >= 0 ? r.restAt : r.frames.length / 7 - 1) * FRAME_MS; p.hitMs = r.firstHit >= 0 ? r.firstHit * FRAME_MS : null;
     });
     return true;
@@ -508,7 +565,10 @@ window.Scene3D = {
       setAlpha(b, Math.min(Math.max(1 + (ruleOpacity(p) - 1) * p.explodeE, 0), 1));
       if (p.hitMs != null && tm >= p.hitMs && !p.landed) { p.landed = true; shakeScreen(CONFIG.shakeLandPx, CONFIG.shakeLandMs); }
       p.presses = tm >= 0 ? r.presses[Math.min(f.i, r.presses.length - 1)] : null;
-      while (tm >= 0 && p._hit < r.hits.length && r.hits[p._hit][0] <= f.i) { const h = r.hits[p._hit++]; window.groundHit?.(h[1], h[2], h[3], h[0] * FRAME_MS + (p.delay || 0), footprint(p, r, h[0], h[3])); } // impact rings
+      while (tm >= 0 && p._hit < r.hits.length && r.hits[p._hit][0] <= f.i) { const h = r.hits[p._hit++]; window.groundHit?.(h[1], h[2], h[3], h[0] * FRAME_MS + (p.delay || 0), footprint(p, r, h[0], h[3], h[5])); window.clatterHit?.(h[4], h[3], h[1]); } // impact rings, and the clatter sound
+      while (tm >= 0 && (p._roll || 0) < r.rolls.length && r.rolls[p._roll || 0][0] <= f.i) { const rl = r.rolls[p._roll = (p._roll || 0)]; p._roll++; window.clatterHit?.(1, rl[1], 0, CONFIG.rollVolume); } // tipping over an edge: an Edge clatter, quieter
+      while (tm >= 0 && p._knock < r.knocks.length && r.knocks[p._knock][0] <= f.i) { const k = r.knocks[p._knock++]; window.clatterHit?.(CONFIG.knockContact, k[1], 0, CONFIG.knockVolume); } // knocked into another piece
+      window.scrapeAt?.(p.id, tm >= 0 && tm < p.flightMs ? r.slide[Math.min(f.i, r.slide.length - 1)] || 0 : 0); // the slide sound
     });
     logoGroup.scale.set(1, 1, 1); logoGroup.position.set(0, 0, 0); ghostRoot.visible = false;
     draw();
@@ -571,6 +631,6 @@ window.Scene3D = {
   },
   reset() { plan = null; blend = null; prepare(); },
   _sim: (p, vh) => simulate(p, { vh }), // for testing
-  _debug: () => ({ blocks, camera, THREE }),
+  _debug: () => ({ blocks, camera, THREE, simulate, makePlan }),
 };
 try { build(); window.Scene3D.ok = true; prepare(); } catch (err) { console.warn('3D unavailable, using the flat pieces', err); if (renderer) renderer.domElement.style.display = 'none'; }
