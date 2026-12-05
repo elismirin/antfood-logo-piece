@@ -817,6 +817,7 @@ function dropSim(p) {
 
 window.Scene3D = {
   ok: false,
+  planned: () => !!ready, // the throw is worked out ahead (the page waits for it before fading in: 2026-12-05, Eli)
   edge,
   // the explosion click: throw the pieces (worked out ahead of time if possible). false = couldn't (then: the scripted flight)
   start() {
@@ -1010,4 +1011,4 @@ window.Scene3D = {
   _sim: (p, vh) => simulate(p, { vh }), // for testing
   _debug: () => ({ blocks, camera, THREE, simulate, makePlan, insetPoints, outlinePoints, live, dropShape: q => (q._dropShapeS = null, dropShape(q)), dropSim }),
 };
-try { build(); window.Scene3D.ok = true; prepare(); } catch (err) { console.warn('3D unavailable, using the flat pieces', err); if (renderer) renderer.domElement.style.display = 'none'; }
+try { build(); window.Scene3D.ok = true; prepare(); } catch (err) { console.warn('3D unavailable, using the flat pieces', err); window.Scene3D.failed = true; if (renderer) renderer.domElement.style.display = 'none'; }

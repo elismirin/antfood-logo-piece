@@ -24,6 +24,8 @@
   #vol { position: fixed; top: 112px; right: 38px; display: flex; align-items: center; gap: 8px; font: 500 12px/1.6 var(--type); color: #8a8984; }
   #vol input { width: 90px; accent-color: #8a8984; cursor: pointer; }
   #keys b { display: inline-block; min-width: 1.4em; padding: 0 3px; border: 1px solid #aaa; border-radius: 3px; font-weight: 500; text-align: center; margin-left: 6px; }
+  #cover { position: fixed; inset: 0; z-index: 100; background: #f7f6f2; transition: opacity .9s ease; } /* over everything until it's all loaded, then fades away (2026-12-05, Eli) */
+  #cover.gone { opacity: 0; pointer-events: none; }
   #debug { position: fixed; left: 38px; bottom: 36px; right: 16px; font: 12px/1.4 ui-monospace, Menlo, monospace; color: #888; white-space: pre-wrap; pointer-events: none; }
 </style>
 </head>
@@ -31,6 +33,7 @@
 <canvas id="c"></canvas>
 <canvas id="top"></canvas>
 <div id="debug"></div>
+<div id="cover"></div>
 <div id="prompt" class="words hidden">Click the logo</div>
 <div id="endnote" class="words hidden">[end: wall of sound, then opens into the website] · click to restart</div>
 <div id="demo" class="corner">For demo use only</div>
@@ -67,6 +70,8 @@ const CONFIG = {
   // Screen shake (screen px; the whole picture jolts and settles)
   shakeExplodePx: 8,          // the initial explosion: slightly bigger
   shakeExplodeMs: 400,
+  shakeCrackPx: 4,            // the first click, as the cracks open (2026-12-05, Eli)
+  shakeCrackMs: 220,
   shakeClickInPx: 3,          // a piece clicking into its spot: slight
   shakeClickInMs: 180,
   // Vibration while a piece's music is playing (held, or clicked in); fades in and out with its layer
@@ -96,12 +101,14 @@ const CONFIG = {
   introGap3dPx: 9,           // the same cracks with the 3D blocks: wider, since the blocks' sides fill in part of the gap
   loopsStartAfterMs: 250,     // (not used now: the loops start when the first piece is picked up, 2026-12-04, Eli)
   showPrompt: false,          // the "Click the logo" words under the logo at the start (off: 2026-12-04, Eli)
+  loadMaxWaitMs: 12000,       // the page fades in once everything's loaded, or after this long whatever happens (2026-12-05, Eli)
+  loadFadeMs: 900,            // ...over this long (also the #cover transition in the style)
   showEndNote: false,         // the "[end: wall of sound...] · click to restart" words at the end (off: 2026-12-04, Eli)
   wrongFlashMs: 450,          // dropped over the logo but not in its own slot: the piece flashes red this long (2026-12-04, Eli)
   wrongFlashColor: '#e0262b', // ...this red
   wrongFlashAmount: 0.85,     // ...this much of the way to it at the peak (1 = fully red)
   wrongFlashOpacity: 0.8,     // ...and the piece this solid at the peak: a touch see-through (2026-12-04, Eli: "a little more see through but just barely")
-  crackMs: 500,              // first click: the cracks open up from nothing to full width over this long (before that the logo is one flat shape) (2026-12-04, Eli)
+  crackMs: 150,              // first click: the cracks open up from nothing to full width over this long (before that the logo is one flat shape) (2026-12-04, Eli)
   crackTaper: 0.2,            // ...running out from the circle: this narrow at the circle (share of the width at the logo's edge)...
   crackTipLength: 0.25,       // ...with a tapering tip this long at the front (share of the crack's length)...
   crackVibratePx: 1.5,        // ...and from the click the whole logo vibrates this much (screen px), as the cracks form and on until the second click explodes it...
@@ -683,7 +690,10 @@ function drawGhosts(now, look, logoScale) {
 // "interrupted", and play a moment of silence through it in the same tap, the old reliable way of waking iPhone audio.
 function unlockAudio() {
   try {
-    const c = AUDIO.FMOD?.mContext; if (!c || c.state === 'running') return;
+    // FMOD only builds its audio output (its "worklet") from its own click/touchend listener, i.e. when the button comes
+    // back up: the first sounds waited for the release (2026-12-05, Eli). So hand it the press instead
+    const F = AUDIO.FMOD; if (F && F.mInputRegistered && F.OutputAudioWorklet_resumeAudio) F.OutputAudioWorklet_resumeAudio();
+    const c = F?.mContext; if (!c || c.state === 'running') return;
     c.resume();
     const src = c.createBufferSource(); src.buffer = c.createBuffer(1, 1, c.sampleRate); src.connect(c.destination); src.start(0);
   } catch (e) {}
@@ -748,6 +758,26 @@ window.pieceTouched = p => {
   const P = piecePts(p);
   if (!p.clicked && (sepVec(TRAP, P) || P.some(v => inPoly(TRAP, v.x, v.y))) && slotOverlap(p) < CONFIG.fallInOverlap) { p.wrongAt = performance.now(); playOneShot('wrong'); }
 };
+// ---- Loading (2026-12-05, Eli: "fade the site in and not allow interactivity until everythings fully loaded so that the sound
+// can play instantly on the first click"): a cover in the background color hides the page until the sound engine, both banks,
+// every sound's samples, the 3D scene and its throw are all ready; then it fades away and clicks work. If something fails or
+// takes too long (loadMaxWaitMs), it fades in anyway, so the page is never stuck blank ----
+let pageReady = false;
+const loadStart = performance.now();
+function samplesLoaded() {
+  const F = AUDIO.FMOD; if (!F) return false;
+  return Object.values(AUDIO.desc).every(d => { try { const o = {}; const r = d.getSampleLoadingState(o); const st = o.val !== undefined ? o.val : r; return st === F.STUDIO_LOADING_STATE_LOADED || st === F.STUDIO_LOADING_STATE_ERROR; } catch (e) { return true; } });
+}
+function loadCheck() {
+  const audioOk = AUDIO.status.startsWith('error') || (AUDIO.system && samplesLoaded());
+  const sceneOk = window.Scene3D && (Scene3D.failed || (Scene3D.ok && Scene3D.planned()));
+  if ((audioOk && sceneOk) || performance.now() - loadStart > CONFIG.loadMaxWaitMs) {
+    pageReady = true; const cv = document.getElementById('cover'); cv.style.transitionDuration = CONFIG.loadFadeMs + 'ms'; cv.classList.add('gone');
+    setTimeout(() => cv.remove(), CONFIG.loadFadeMs + 100); return;
+  }
+  setTimeout(loadCheck, 50);
+}
+setTimeout(loadCheck, 50);
 function wrongFlash(p) { // 0..1: how red the piece is now (quick in, eased out)
   if (!p.wrongAt) return 0; const t = (performance.now() - p.wrongAt) / CONFIG.wrongFlashMs; if (t >= 1) { p.wrongAt = 0; return 0; }
   return CONFIG.wrongFlashAmount * (t < 0.12 ? t / 0.12 : Math.pow(1 - (t - 0.12) / 0.88, 2));
@@ -759,7 +789,7 @@ let phase = 'intro'; // intro | cracking | exploding | play | snapping | done
 let crackStart = null; // when the cracks started opening (the click)
 let crackSoundOn = false; // the crack sound has started (it may join a moment late, skipped ahead to where the cracks are)
 function audioLive() { // can a sound start right now? (the sound engine is ready, and the browser's audio has woken up: it only does on the first click)
-  try { const c = AUDIO.FMOD?.mContext; return !!(AUDIO.system && c && c.state === 'running'); } catch (e) { return true; }
+  try { const F = AUDIO.FMOD, c = F?.mContext; return !!(AUDIO.system && c && c.state === 'running' && (F.mWorkletNodeConnected || !F.mModuleLoading)); } catch (e) { return true; } // (and FMOD's output is hooked up)
 }
 const crackK = () => phase === 'intro' ? 0 : phase === 'cracking' ? (crackStart === null ? 0 : Math.min((performance.now() - crackStart) / CONFIG.crackMs, 1)) : 1; // how open the cracks are: 0 shut (one flat logo), 1 full
 let phaseStart = 0;
@@ -1289,10 +1319,13 @@ function pieceDraw(it, look) {
 }
 function setClass(el, cls, on) { if (el.classList.contains(cls) !== on) el.classList.toggle(cls, on); }
 
+function crackSoundTry() { // (also checked every few ms right after the click, not just once a frame: 2026-12-05, Eli)
+  if (phase === 'cracking' && !crackSoundOn && audioLive()) { crackSoundOn = true; playOneShotAt('crack', performance.now() - crackStart); vibrateSound(true); }
+}
 function draw(now) {
   // the cracks start the instant you click; if the browser's audio is still waking up (it only does on the first click), the crack sound joins
   // as soon as it can, skipped ahead to where the cracks have got to, so they stay together (2026-12-04, Eli: waiting was "really unsatisfying")
-  if (phase === 'cracking' && !crackSoundOn && audioLive()) { crackSoundOn = true; playOneShotAt('crack', performance.now() - crackStart); }
+  crackSoundTry();
   if (phase === 'cracking' && crackSoundOn) vibrateSound(true); // the trembling sound too
   // the four piece loops start (silent) a moment after the first click, not at the explosion: starting them all at once with the explosion
   // overloaded the audio for a moment, which buzzed (2026-12-04, Eli)
@@ -1542,9 +1575,10 @@ function pieceAt(x, y) {
 }
 
 canvas.addEventListener('pointerdown', e => {
+  if (!pageReady) return; // still loading (the cover's up): nothing to click yet
   if (phase === 'intro') {
     const L = toLogo(e.clientX, e.clientY);
-    if (outlineContains(L.x, L.y)) { phase = 'cracking'; crackStart = performance.now(); crackSoundOn = false; } // first click: the cracks open right away, and it vibrates (the sound joins as soon as it can: see draw)
+    if (outlineContains(L.x, L.y)) { phase = 'cracking'; crackStart = performance.now(); crackSoundOn = false; shakeScreen(CONFIG.shakeCrackPx, CONFIG.shakeCrackMs); crackSoundTry(); const iv = setInterval(() => { crackSoundTry(); if (crackSoundOn || phase !== 'cracking') clearInterval(iv); }, 4); setTimeout(() => clearInterval(iv), 2000); } // first click: the cracks open right away, and it vibrates (the sound joins as soon as it can: see draw)
     return;
   }
   if (phase === 'cracking') { // second click, once the cracks are open: it explodes
