@@ -94,7 +94,7 @@ const CONFIG = {
   pulseReleaseMs: 350,        // ...and shrinks back this slowly. (Was a steady pulse at a set bpm, last 17)
   pulseEaseInMs: 1500,        // grows gently from still to the full pulse
   introGap3dPx: 9,           // the same cracks with the 3D blocks: wider, since the blocks' sides fill in part of the gap
-  loopsStartAfterMs: 250,     // ...the four piece loops start (silent) this long after the first click
+  loopsStartAfterMs: 250,     // (not used now: the loops start when the first piece is picked up, 2026-12-04, Eli)
   showPrompt: false,          // the "Click the logo" words under the logo at the start (off: 2026-12-04, Eli)
   showEndNote: false,         // the "[end: wall of sound...] · click to restart" words at the end (off: 2026-12-04, Eli)
   crackMs: 500,              // first click: the cracks open up from nothing to full width over this long (before that the logo is one flat shape) (2026-12-04, Eli)
@@ -483,7 +483,7 @@ async function initAudio() {
     setVolume(AUDIO.volume);
     const missing = Object.keys(AUDIO.events).filter(k => AUDIO.events[k] && !AUDIO.desc[k]);
     AUDIO.status = missing.length ? 'loaded, missing: ' + missing.map(k => AUDIO.events[k]).join(', ') : 'ready';
-    playPending(); if (phase !== 'intro' && phase !== 'done') layersStartAll(); // clicked before it was ready: catch up
+    playPending(); if (Object.keys(layerWant).length) layersStartAll(); // a piece was picked up before it was ready: catch up
   } catch (e) { AUDIO.status = 'error: ' + (e.message || e); console.error(e); }
 }
 // the volume slider (top right): the whole mix, through FMOD's master bus; remembered on this browser
@@ -499,7 +499,7 @@ function setVolume(v) {
   el.addEventListener('keydown', e => e.stopPropagation()); } // its arrow keys don't reach the game's keys
 const layerInst = {}; // piece index → its loop (all running together, silent until wanted)
 const layerVol = {}, layerWant = {};
-function layersStartAll() { // at the explosion: start every loop at zero volume in the same instant
+function layersStartAll() { // when the first piece is picked up (2026-12-04, Eli): start every loop at zero volume in the same instant
   if (!AUDIO.system || Object.keys(layerInst).length) return;
   for (const [id, key] of Object.entries(AUDIO.layers)) {
     const d = AUDIO.desc[key]; if (!d) continue;
@@ -946,7 +946,7 @@ const LOOKS = {
            structTop: '#ecebe5', structSide: '#f7f6f2', pieceSide: '#b0b0b0', shadow3d: 0.18, pocketFloor: [0, 0, 0, 0.05] }, // structSide: the pocket's walls are the ground (same color, lit by angle); pocketFloor: tint over the pocket's floor (it gets less sky) // 3D: the walls and logo frame (top, sides), the blocks' sides, shadow strength
   dark:  { bg: '#000', ink: '242,242,242', line: '#f2f2f2', hint: '#777', text: '#f2f2f2',         // light (#F2F2F2, the logo's gray) pieces on black
            ghostA: '255,0,110', ghostB: '0,170,255', ghostBlend: 'screen', dotLit: 0,
-           structTop: '#151515', structSide: '#ffffff', wallShade: [0.42, 0.04], rim: 0.7, pieceSide: '#bdbdbd', shadow3d: 0.5, pocketFloor: [255, 255, 255, 0.04] }, // dotLit 0: pushed dots don't brighten (looked like a spotlight)
+           structTop: '#151515', structSide: '#ffffff', wallShade: [0.42, 0.04], rim: 0.7, pieceSide: '#bdbdbd', shadow3d: 0.5, pocketFloor: [255, 255, 255, 0.14] }, // dotLit 0: pushed dots don't brighten (looked like a spotlight)
 };
 function ease(t) { return 1 - Math.pow(1 - t, 3); }
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -1279,7 +1279,7 @@ function draw(now) {
   if (phase === 'cracking' && crackSoundOn) vibrateSound(true); // the trembling sound too
   // the four piece loops start (silent) a moment after the first click, not at the explosion: starting them all at once with the explosion
   // overloaded the audio for a moment, which buzzed (2026-12-04, Eli)
-  if (phase === 'cracking' && crackSoundOn && performance.now() - crackStart > CONFIG.loopsStartAfterMs) layersStartAll();
+  // (the loops used to start here, just after the first click; now they start when the first piece is picked up: 2026-12-04, Eli)
   const look = LOOKS[CONFIG.look];
   const dt = Math.min(now - (lastNow || now), 100);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.globalAlpha = 1;
@@ -1629,7 +1629,7 @@ canvas.addEventListener('pointercancel', endDrag);
 
 function explodeNow() { // after the cracks have opened
   vibrateSound(false);
-  scatter(); pieces.forEach(p => { p.delay = Math.random() * CONFIG.explodeStaggerMs; p.explodeE = 0; p.spinDir = Math.random() < 0.5 ? -1 : 1; p.landed = false; p.air = 0; p.sc = 1; p.presses = null; }); flight3d = CONFIG.explode3D && use3D() && Scene3D.start(); burst('explode'); shockStart = performance.now(); phase = 'exploding'; phaseStart = performance.now(); layersStartAll(); playOneShot('explode'); shakeScreen(CONFIG.shakeExplodePx, CONFIG.shakeExplodeMs);
+  scatter(); pieces.forEach(p => { p.delay = Math.random() * CONFIG.explodeStaggerMs; p.explodeE = 0; p.spinDir = Math.random() < 0.5 ? -1 : 1; p.landed = false; p.air = 0; p.sc = 1; p.presses = null; }); flight3d = CONFIG.explode3D && use3D() && Scene3D.start(); burst('explode'); shockStart = performance.now(); phase = 'exploding'; phaseStart = performance.now(); playOneShot('explode'); shakeScreen(CONFIG.shakeExplodePx, CONFIG.shakeExplodeMs);
 }
 function restart() {
   vibrateSound(false);
@@ -1643,12 +1643,12 @@ function restart() {
 window.addEventListener('keydown', e => { // T switches between the two looks, for comparing
   if (e.key === 't' || e.key === 'T') { CONFIG.look = CONFIG.look === 'light' ? 'dark' : 'light'; document.body.style.background = LOOKS[CONFIG.look].bg; }
   if (e.key === 'c' || e.key === 'C') CONFIG.circleOutlines = !CONFIG.circleOutlines;
-  if (e.key === 'b' || e.key === 'B') CONFIG.explode3D = !CONFIG.explode3D;
+  // (the B key that switched to the flat 2D explosion is gone: 2026-12-04, Eli)
   if (e.key === 'l' || e.key === 'L') { CONFIG.throwStyle = CONFIG.throwStyle === 'high' ? 'low' : 'high'; Object.assign(CONFIG, THROWS[CONFIG.throwStyle]); window.Scene3D?.reset(); } // re-plans the throw
   updateKeys();
 });
 function updateKeys() { // the corner list of toggle keys
-  keysEl.innerHTML = `Look <b>T</b><br>Flight: ${CONFIG.explode3D ? '3D' : 'flat'} <b>B</b><br>Throw: ${CONFIG.throwStyle} <b>L</b>`;
+  keysEl.innerHTML = `Look <b>T</b><br>Throw: ${CONFIG.throwStyle} <b>L</b>`;
   promptEl.style.color = endEl.style.color = LOOKS[CONFIG.look].text; endEl.style.color = LOOKS[CONFIG.look].hint;
 }
 updateKeys();
