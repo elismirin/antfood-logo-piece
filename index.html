@@ -28,6 +28,7 @@
   #keys b { display: inline-block; min-width: 1.4em; padding: 0 3px; border: 1px solid #aaa; border-radius: 3px; font-weight: 500; text-align: center; margin-left: 6px; }
   #cover { position: fixed; inset: 0; z-index: 100; background: #f7f6f2; transition: opacity .9s ease; } /* over everything until it's all loaded, then fades away (2026-12-05, Eli) */
   #cover.gone { opacity: 0; pointer-events: none; }
+  .corner, #vol { z-index: 101; } /* the corner words and the volume slider sit above the cover: there from the start, only the logo fades in (2026-12-05, Eli) */
   #debug { position: fixed; left: 38px; bottom: 36px; right: 16px; font: 12px/1.4 ui-monospace, Menlo, monospace; color: #888; white-space: pre-wrap; pointer-events: none; }
 </style>
 </head>
@@ -72,8 +73,8 @@ const CONFIG = {
   // Screen shake (screen px; the whole picture jolts and settles)
   shakeExplodePx: 8,          // the initial explosion: slightly bigger
   shakeExplodeMs: 400,
-  shakeCrackPx: 4,            // the first click, as the cracks open (2026-12-05, Eli)
-  shakeCrackMs: 220,
+  shakeCrackPx: 10,           // the first click, as the cracks open (2026-12-05, Eli)
+  shakeCrackMs: 160,
   shakeClickInPx: 3,          // a piece clicking into its spot: slight
   shakeClickInMs: 180,
   // Vibration while a piece's music is playing (held, or clicked in); fades in and out with its layer
@@ -110,7 +111,7 @@ const CONFIG = {
   wrongFlashColor: '#e0262b', // ...this red
   wrongFlashAmount: 0.85,     // ...this much of the way to it at the peak (1 = fully red)
   wrongFlashOpacity: 0.8,     // ...and the piece this solid at the peak: a touch see-through (2026-12-04, Eli: "a little more see through but just barely")
-  crackMs: 150,              // first click: the cracks open up from nothing to full width over this long (before that the logo is one flat shape) (2026-12-04, Eli)
+  crackMs: 0,                // first click: the cracks open up from nothing to full width over this long (before that the logo is one flat shape) (2026-12-04, Eli)
   crackTaper: 0.2,            // ...running out from the circle: this narrow at the circle (share of the width at the logo's edge)...
   crackTipLength: 0.25,       // ...with a tapering tip this long at the front (share of the crack's length)...
   crackVibratePx: 1.5,        // ...and from the click the whole logo vibrates this much (screen px), as the cracks form and on until the second click explodes it...
@@ -793,7 +794,7 @@ let crackSoundOn = false; // the crack sound has started (it may join a moment l
 function audioLive() { // can a sound start right now? (the sound engine is ready, and the browser's audio has woken up: it only does on the first click)
   try { const F = AUDIO.FMOD, c = F?.mContext; return !!(AUDIO.system && c && c.state === 'running' && (F.mWorkletNodeConnected || !F.mModuleLoading)); } catch (e) { return true; } // (and FMOD's output is hooked up)
 }
-const crackK = () => phase === 'intro' ? 0 : phase === 'cracking' ? (crackStart === null ? 0 : Math.min((performance.now() - crackStart) / CONFIG.crackMs, 1)) : 1; // how open the cracks are: 0 shut (one flat logo), 1 full
+const crackK = () => phase === 'intro' ? 0 : phase === 'cracking' ? (crackStart === null ? 0 : (CONFIG.crackMs > 0 ? Math.min((performance.now() - crackStart) / CONFIG.crackMs, 1) : 1)) : 1; // how open the cracks are: 0 shut (one flat logo), 1 full
 let phaseStart = 0;
 let drag = null;
 let lastNow = 0;
