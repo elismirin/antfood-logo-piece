@@ -24,7 +24,7 @@
   #vol { position: fixed; top: 112px; right: 38px; display: flex; align-items: center; gap: 8px; font: 500 12px/1.6 var(--type); color: #8a8984; }
   #vol input { width: 90px; accent-color: #8a8984; cursor: pointer; }
   #keys b { display: inline-block; min-width: 1.4em; padding: 0 3px; border: 1px solid #aaa; border-radius: 3px; font-weight: 500; text-align: center; margin-left: 6px; }
-  #debug { position: fixed; left: 38px; bottom: 36px; font: 12px/1.4 ui-monospace, Menlo, monospace; color: #888; white-space: pre; pointer-events: none; }
+  #debug { position: fixed; left: 38px; bottom: 36px; right: 16px; font: 12px/1.4 ui-monospace, Menlo, monospace; color: #888; white-space: pre-wrap; pointer-events: none; }
 </style>
 </head>
 <body>
@@ -455,6 +455,9 @@ const AUDIO = {
   scrapeSmooth: 0.35,      // how quickly Speed follows the slide each frame (1 = instantly)
   status: 'loading…', system: null, desc: {},
 };
+// iPhone (2026-12-04, Eli: plays only with the ringer on): ask for "playback" audio, like a music app, so the silent switch
+// doesn't mute it (iOS 17 and later; older iPhones ignore this). Must be set before the audio starts.
+try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
 async function initAudio() {
   try {
     const createFMOD = (await import('./fmod/fmodstudio.js')).default;
@@ -464,7 +467,7 @@ async function initAudio() {
     core.setSoftwareFormat(48000, FMOD.SPEAKERMODE_STEREO, 0);
     try { core.setStreamBufferSize(256 * 1024, FMOD.TIMEUNIT_RAWBYTES); } catch (e) {} // more for any streaming sound to play from (a starved stream repeats a sliver: buzzing)
     sys.initialize(1024, FMOD.STUDIO_INIT_NORMAL, FMOD.INIT_NORMAL, null);
-    document.addEventListener('visibilitychange', () => document.hidden ? core.mixerSuspend() : core.mixerResume());
+    document.addEventListener('visibilitychange', () => { if (document.hidden) core.mixerSuspend(); else { core.mixerResume(); unlockAudio(); } });
     for (const b of AUDIO.banks) { // no-store: always get the latest build
       const data = await fetch(AUDIO.bankDir + b, { cache: 'no-store' }).then(r => { if (!r.ok) throw new Error(b + ' not found'); return r.arrayBuffer(); });
       sys.loadBankMemory(data, data.byteLength, FMOD.STUDIO_LOAD_MEMORY, FMOD.STUDIO_LOAD_BANK_NORMAL);
@@ -670,9 +673,19 @@ function drawGhosts(now, look, logoScale) {
 }
 // Browsers keep a page's audio off until the first click. FMOD switches it on from a "click" listener, which only fires
 // when the button comes back up: too late for the explosion, which plays on the press. So switch it on ourselves on the press.
-function unlockAudio() { try { const c = AUDIO.FMOD?.mContext; if (c && c.state !== 'running') c.resume(); } catch (e) {} }
-document.addEventListener('pointerdown', unlockAudio, true); // capture: before the game's own press handling
-document.addEventListener('keydown', unlockAudio, true);
+// iPhone (2026-12-04): Safari only counts some taps as "allowed to start sound" (older iOS: only when the finger lifts), and
+// can leave the audio "interrupted" (after a call, another app, the screen locking). So try on every kind of tap, also
+// "interrupted", and play a moment of silence through it in the same tap, the old reliable way of waking iPhone audio.
+function unlockAudio() {
+  try {
+    const c = AUDIO.FMOD?.mContext; if (!c || c.state === 'running') return;
+    c.resume();
+    const src = c.createBufferSource(); src.buffer = c.createBuffer(1, 1, c.sampleRate); src.connect(c.destination); src.start(0);
+  } catch (e) {}
+}
+for (const ev of ['pointerdown', 'touchstart', 'touchend', 'mousedown', 'click', 'keydown'])
+  document.addEventListener(ev, unlockAudio, true); // capture: before the game's own press handling
+window.addEventListener('pageshow', unlockAudio);
 // Sounds asked for before FMOD has finished loading (a quick first click on the hosted page) wait, and play once it's ready if still recent
 AUDIO.pending = [];
 function playPending() { const now = performance.now(); for (const { key, at } of AUDIO.pending.splice(0)) if (now - at < 1500) playOneShot(key); }
@@ -722,6 +735,7 @@ const canvas = document.getElementById('c'), ctxMain = canvas.getContext('2d');
 const topCanvas = document.getElementById('top'), ctxTop = topCanvas.getContext('2d');
 let ctx = ctxMain; // drawing goes here; switched to ctxTop for things that sit over the 3D blocks
 const use3D = () => !!window.Scene3D?.ok;
+const soundCheck = /[?&]sound\b/.test(location.search);
 const debugEl = document.getElementById('debug'), promptEl = document.getElementById('prompt'), endEl = document.getElementById('endnote'), keysEl = document.getElementById('keys');
 let W, H, dpr, R, C, logoPath, logoOutside; // screen size, logo radius px, logo center, whole-logo shape
 let phase = 'intro'; // intro | cracking | exploding | play | snapping | done
@@ -1477,7 +1491,10 @@ function draw(now) {
   }
   ctx = ctxMain;
 
-  if (CONFIG.showDebug) {
+  if (soundCheck) { // add ?sound to the address to see what the sound is doing (for checking on someone's phone)
+    let st = '?'; try { st = AUDIO.FMOD?.mContext?.state || 'not made yet'; } catch (e) {}
+    debugEl.textContent = `sound: ${AUDIO.status}\naudio: ${st}\nsession: ${navigator.audioSession ? navigator.audioSession.type : 'not supported here'}\n${navigator.userAgent}`;
+  } else if (CONFIG.showDebug) {
     debugEl.textContent = phase === 'play' || phase === 'done'
       ? pieces.map(p => `piece ${p.id + 1}: dist ${(distToSlot(p) * R).toFixed(0)}px  angle ${(p.angle * 180 / Math.PI).toFixed(0)}°  opacity ${(ruleOpacity(p) * 100).toFixed(0)}%  ${p.clicked ? 'CLICKED IN' : ''}`).join('\n')
         + `\nsound: ${AUDIO.status}  (buffer ${AUDIO.bufferSize})`
