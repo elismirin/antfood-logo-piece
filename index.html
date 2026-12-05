@@ -10,6 +10,8 @@
 <style>
   :root { --type: 'Inter Tight', 'Helvetica Neue', Helvetica, Arial, sans-serif; }
   html, body { margin: 0; height: 100%; background: #f7f6f2; overflow: hidden; }
+  /* nothing on the page highlights blue when clicked or dragged over, e.g. while it's still loading (2026-12-05, Eli) */
+  html, body, body * { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
   canvas { display: block; width: 100vw; height: 100vh; touch-action: none; cursor: default; }
   #top { position: fixed; left: 0; top: 0; pointer-events: none; } /* seam light, dust and the drawn cursor, over the 3D blocks */
   .corner { position: fixed; top: 36px; font: 500 12px/1.6 var(--type); letter-spacing: 0.01em; color: #8a8984; pointer-events: none; }
@@ -772,7 +774,7 @@ function loadCheck() {
   const audioOk = AUDIO.status.startsWith('error') || (AUDIO.system && samplesLoaded());
   const sceneOk = window.Scene3D && (Scene3D.failed || (Scene3D.ok && Scene3D.planned()));
   if ((audioOk && sceneOk) || performance.now() - loadStart > CONFIG.loadMaxWaitMs) {
-    pageReady = true; const cv = document.getElementById('cover'); cv.style.transitionDuration = CONFIG.loadFadeMs + 'ms'; cv.classList.add('gone');
+    pageReady = true; try { window.getSelection()?.removeAllRanges(); } catch (e) {} const cv = document.getElementById('cover'); cv.style.transitionDuration = CONFIG.loadFadeMs + 'ms'; cv.classList.add('gone');
     setTimeout(() => cv.remove(), CONFIG.loadFadeMs + 100); return;
   }
   setTimeout(loadCheck, 50);
