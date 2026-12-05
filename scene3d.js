@@ -545,6 +545,8 @@ function paint(look) {
   groundShadow.material.opacity = structShadow.opacity = look.shadow3d; shadowK = look.shadow3d;
   const ink = new THREE.Color(`rgb(${look.ink})`);
   blocks.forEach(b => { b.top.color.copy(ink); b.side.color.set(look.pieceSide); });
+  const red = new THREE.Color(CONFIG.wrongFlashColor || '#e0262b'); // dropped in the wrong place over the logo: a quick red flash (2026-12-04, Eli)
+  pieces.forEach(p => { const k = window.wrongFlash?.(p) || 0, b = blocks[p.id]; if (k > 0 && b) { b.top.color.lerp(red, k); b.side.color.lerp(red, k * 0.8); } });
   return dark;
 }
 function setAlpha(b, a) {
@@ -750,6 +752,7 @@ function liveStep() {
     for (const d of live.dyn) { // knocks and landings (on the ground, another piece, into the logo): how suddenly it was stopped, as it touches something
       // (the contact's own speed is read after the engine has already stopped it, so landings mostly went unheard. 2026-12-04, Eli)
       if (!live.world.contacts.some(eq => (eq.bi === d.body || eq.bj === d.body) && eq.enabled)) continue;
+      if (d.p.checkWrong) window.pieceTouched?.(d.p); // first touch after being let go: the page checks if it landed in a wrong spot (red flash)
       const hit = d.body.velocity.vsub(d.pv).length();
       if (hit > CONFIG.stackClatterMinSpeed && live.t - d.lastHit > CONFIG.stackClatterGapMs) { d.lastHit = live.t; window.clatterHit?.(contactKind(d.body, bodyVerts(d.body)), hit, 0, d.loud ? 1 : stackGain(hit)); d.loud = false; }
     }
@@ -938,7 +941,7 @@ window.Scene3D = {
         if (ht >= 0 && ht < 2) z += CONFIG.stitchHopT * T * (ht < 1 ? Math.sin(Math.PI * ht) : 0.3 * Math.sin(Math.PI * (ht - 1)));
       }
       if (k < 1) { const f = blend.from[i], P = new THREE.Vector3(x, y, z).lerp(f.p, 1 - ke); x = P.x; y = P.y; z = P.z; q = f.q.clone().slerp(q, ke); }
-      const m = show(b, inset); place(b, m, x, y, z, q); setAlpha(b, a);
+      const m = show(b, inset); place(b, m, x, y, z, q); setAlpha(b, Math.max(a, Math.min((window.wrongFlash?.(p) || 0) / (CONFIG.wrongFlashAmount || 1), 1) * (CONFIG.wrongFlashOpacity ?? 1))); // the red flash shows solid, even on a faint piece
       const rimOn = !!it && !(phase === 'snapping' && !inset); // not on the whole logo (it would draw its seams)
       [b.full, b.inset].forEach(o => { if (o) o.children[0].visible = rimOn; });
     });

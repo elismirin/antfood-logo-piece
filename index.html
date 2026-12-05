@@ -97,6 +97,10 @@ const CONFIG = {
   loopsStartAfterMs: 250,     // (not used now: the loops start when the first piece is picked up, 2026-12-04, Eli)
   showPrompt: false,          // the "Click the logo" words under the logo at the start (off: 2026-12-04, Eli)
   showEndNote: false,         // the "[end: wall of sound...] · click to restart" words at the end (off: 2026-12-04, Eli)
+  wrongFlashMs: 450,          // dropped over the logo but not in its own slot: the piece flashes red this long (2026-12-04, Eli)
+  wrongFlashColor: '#e0262b', // ...this red
+  wrongFlashAmount: 0.85,     // ...this much of the way to it at the peak (1 = fully red)
+  wrongFlashOpacity: 0.8,     // ...and the piece this solid at the peak: a touch see-through (2026-12-04, Eli: "a little more see through but just barely")
   crackMs: 500,              // first click: the cracks open up from nothing to full width over this long (before that the logo is one flat shape) (2026-12-04, Eli)
   crackTaper: 0.2,            // ...running out from the circle: this narrow at the circle (share of the width at the logo's edge)...
   crackTipLength: 0.25,       // ...with a tapering tip this long at the front (share of the crack's length)...
@@ -422,6 +426,7 @@ const AUDIO = {
     vibrate: 'event:/vibrate',             // ...and the logo trembles: a loop, from the first click (as the cracks form) until the explosion 
     explode: 'event:/explosion', // second click: the explosion
     pickUp: 'event:/PickUp_1', // plays when any piece is grabbed
+    wrong: 'event:/wrongPLace',    // lands over the logo, not in its own slot (with the red flash) (2026-12-04, Eli)
     clickIn: 'event:/ReleaseInLogo', // dragged over its spot: it clicks into place there, still hovering above it (2026-12-04, Eli)
     dropIn: 'event:/drop_inPlace',              // let go while hovering over its spot: it drops down into it 
     clickOut: null,            // a piece unclicks from its spot 
@@ -735,6 +740,18 @@ const canvas = document.getElementById('c'), ctxMain = canvas.getContext('2d');
 const topCanvas = document.getElementById('top'), ctxTop = topCanvas.getContext('2d');
 let ctx = ctxMain; // drawing goes here; switched to ctxTop for things that sit over the 3D blocks
 const use3D = () => !!window.Scene3D?.ok;
+// a dropped piece first touches something (the ground, the logo's pocket, another piece): if that's anywhere over the logo
+// but not its own slot, a quick red flash (and a sound), "not here" (2026-12-04, Eli: when it hits, not when let go).
+// Not when it's mostly over its own slot: then it's about to fall in
+window.pieceTouched = p => {
+  if (!p.checkWrong) return; p.checkWrong = false;
+  const P = piecePts(p);
+  if (!p.clicked && (sepVec(TRAP, P) || P.some(v => inPoly(TRAP, v.x, v.y))) && slotOverlap(p) < CONFIG.fallInOverlap) { p.wrongAt = performance.now(); playOneShot('wrong'); }
+};
+function wrongFlash(p) { // 0..1: how red the piece is now (quick in, eased out)
+  if (!p.wrongAt) return 0; const t = (performance.now() - p.wrongAt) / CONFIG.wrongFlashMs; if (t >= 1) { p.wrongAt = 0; return 0; }
+  return CONFIG.wrongFlashAmount * (t < 0.12 ? t / 0.12 : Math.pow(1 - (t - 0.12) / 0.88, 2));
+}
 const soundCheck = /[?&]sound\b/.test(location.search);
 const debugEl = document.getElementById('debug'), promptEl = document.getElementById('prompt'), endEl = document.getElementById('endnote'), keysEl = document.getElementById('keys');
 let W, H, dpr, R, C, logoPath, logoOutside; // screen size, logo radius px, logo center, whole-logo shape
@@ -1550,7 +1567,7 @@ canvas.addEventListener('pointerdown', e => {
   if (!p) return;
   const L = toLogo(pt.x, pt.y);
   drag = { piece: p, off: { x: p.pos.x - L.x, y: p.pos.y - L.y }, id: e.pointerId };
-  p.slideOff = null; if (use3D()) Scene3D.pickedUp?.(p); // anything leaning on the others falls again
+  p.slideOff = null; p.wrongAt = 0; p.checkWrong = false; if (use3D()) Scene3D.pickedUp?.(p); // anything leaning on the others falls again
   playOneShot('pickUp');
   layerStart(p);
   pieces.splice(pieces.indexOf(p), 1); pieces.push(p); // bring to front
@@ -1603,6 +1620,7 @@ function endDrag(e) {
   const p = drag.piece; drag = null;
   if (!p.clicked) { // let go outside its spot: pop, and its layer stops
     layerStop(p); playOneShot('drop');
+    p.checkWrong = true; // when it lands: over the logo but not in its own slot → red flash (see pieceTouched)
     // (3D: it falls for real, onto the ground, the others, or into the logo's pocket)
     if (use3D() && Scene3D.released?.(p)) { canvas.style.cursor = 'grab'; checkPlaced(p); return; }
     const onOther = pieces.some(q => q !== p && onGround(q) && Math.hypot(q.pos.x - p.pos.x, q.pos.y - p.pos.y) < q.bound + p.bound && sepVec(piecePts(q), piecePts(p)));
