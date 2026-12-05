@@ -58,7 +58,7 @@ function insetPoints(p, hw, widthAt) { // widthAt(x, y) (logo units): a crack's 
     if (!inPolyPts(pts, mx + nx * 0.5, my + ny * 0.5)) { nx = -nx; ny = -ny; } // point inward
     d.push(cut ? (widthAt ? widthAt(mx / R + p.slot.x, my / R + p.slot.y) : hw) : 0); nrm.push({ x: nx, y: ny });
   }
-  return pts.map((v, i) => {
+  const out = pts.map((v, i) => {
     const j = (i - 1 + n) % n; if (!d[i] && !d[j]) return v;
     const a1 = { x: pts[j].x + nrm[j].x * d[j], y: pts[j].y + nrm[j].y * d[j] }, u1 = { x: v.x - pts[j].x, y: v.y - pts[j].y };
     const a2 = { x: v.x + nrm[i].x * d[i], y: v.y + nrm[i].y * d[i] }, u2 = { x: pts[(i + 1) % n].x - v.x, y: pts[(i + 1) % n].y - v.y };
@@ -76,6 +76,40 @@ function insetPoints(p, hw, widthAt) { // widthAt(x, y) (logo units): a crack's 
     }
     const k = d[i] ? i : j; return { x: v.x + nrm[k].x * d[k], y: v.y + nrm[k].y * d[k] };
   });
+  return roughen(out, d, nrm, p);
+}
+// the crack edges as in Eli's reference photo (2026-12-05): a little uneven along their length, and the pieces' corners
+// worn round where a crack meets the logo's edge or the circle, so each crack opens into a small notch there
+function crackHash(x, y) { const h = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return h - Math.floor(h); } // 0..1, the same for the same spot
+function roughen(out, d, nrm, p) {
+  const n = out.length; if (!(CONFIG.crackJag > 0) && !(CONFIG.crackChip > 0)) return out;
+  // 1) uneven: each crack edge split into short steps, each pulled in a random (but fixed) amount: never out, so the gap never closes
+  const pts = [], isCut = [], corner = [];
+  for (let i = 0; i < n; i++) {
+    const a = out[i], b = out[(i + 1) % n], j = (i - 1 + n) % n;
+    pts.push(a); isCut.push(!!d[i]); corner.push(!!d[i] !== !!d[j] ? Math.max(d[i], d[j]) : 0); // a crack's end: one side a crack, the other the logo's edge or the circle
+    if (!d[i] || !(CONFIG.crackJag > 0)) continue;
+    const L = Math.hypot(b.x - a.x, b.y - a.y), step = Math.max(CONFIG.crackJagStep * d[i], 1), m = Math.floor(L / step);
+    for (let k = 1; k < m; k++) {
+      const t = k / m, x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t, lx = x / R + p.slot.x, ly = y / R + p.slot.y;
+      const off = d[i] * CONFIG.crackJag * crackHash(lx * 50, ly * 50);
+      pts.push({ x: x + nrm[i].x * off, y: y + nrm[i].y * off }); isCut.push(true); corner.push(0);
+    }
+  }
+  if (!(CONFIG.crackChip > 0)) return pts;
+  // 2) worn corners: at each crack's end, cut the corner off along a curve, a little bigger or smaller at each one
+  const N = pts.length, drop = new Array(N).fill(false), add = {};
+  const walk = (i, dir, dist) => { let k = i, left = dist; for (let s = 0; s < N; s++) { const nk = (k + dir + N) % N, L = Math.hypot(pts[nk].x - pts[k].x, pts[nk].y - pts[k].y); if (L >= left) { const t = left / L; return { at: k, pt: { x: pts[k].x + (pts[nk].x - pts[k].x) * t, y: pts[k].y + (pts[nk].y - pts[k].y) * t } }; } left -= L; k = nk; if (k !== i) drop[k] = true; } return null; };
+  for (let i = 0; i < N; i++) {
+    if (!corner[i]) continue;
+    const v = pts[i], lx = v.x / R + p.slot.x, ly = v.y / R + p.slot.y, c = corner[i] * 2 * CONFIG.crackChip * (0.7 + 0.6 * crackHash(lx * 31, ly * 17));
+    const A = walk(i, -1, c), B = walk(i, 1, c); if (!A || !B) continue;
+    drop[i] = true; const curve = [];
+    for (let k = 0; k <= 6; k++) { const t = k / 6, u = 1 - t; curve.push({ x: u * u * A.pt.x + 2 * u * t * v.x + t * t * B.pt.x, y: u * u * A.pt.y + 2 * u * t * v.y + t * t * B.pt.y }); }
+    add[i] = curve;
+  }
+  const res = []; for (let i = 0; i < N; i++) { if (add[i]) res.push(...add[i]); else if (!drop[i]) res.push(pts[i]); }
+  return res;
 }
 function hull2(pts) { // convex hull, counter-clockwise (in a y-up frame)
   const a = pts.map(p => [p.x, p.y]).sort((u, v) => u[0] - v[0] || u[1] - v[1]);

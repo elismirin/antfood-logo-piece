@@ -100,6 +100,7 @@ const CONFIG = {
   pulseSmall: 0.9,            // smallest size
   pulseAttackMs: 60,          // follows the music's loudness: grows this fast on a loud moment...
   pulseReleaseMs: 350,        // ...and shrinks back this slowly. (Was a steady pulse at a set bpm, last 17)
+  finalGrow: 1.25,            // over the final layer, start to end, the finished logo slowly grows to this size (2026-12-05, Eli)
   pulseEaseInMs: 1500,        // grows gently from still to the full pulse
   introGap3dPx: 9,           // the same cracks with the 3D blocks: wider, since the blocks' sides fill in part of the gap
   loopsStartAfterMs: 250,     // (not used now: the loops start when the first piece is picked up, 2026-12-04, Eli)
@@ -112,7 +113,10 @@ const CONFIG = {
   wrongFlashAmount: 0.85,     // ...this much of the way to it at the peak (1 = fully red)
   wrongFlashOpacity: 0.8,     // ...and the piece this solid at the peak: a touch see-through (2026-12-04, Eli: "a little more see through but just barely")
   crackMs: 0,                // first click: the cracks open up from nothing to full width over this long (before that the logo is one flat shape) (2026-12-04, Eli)
-  crackTaper: 0.2,            // ...running out from the circle: this narrow at the circle (share of the width at the logo's edge)...
+  crackJag: 0.5,              // the crack edges a little uneven, as in Eli's reference photo: up to this share of the half-width pulled in (0 = straight)
+  crackJagStep: 2.5,          // ...changing every this-many half-widths along the crack
+  crackChip: 1.8,             // the pieces' corners worn round where a crack meets the logo's edge or the circle: about this many crack widths in from the corner (0 = sharp)
+  crackTaper: 1,              // ...running out from the circle: this narrow at the circle (share of the width at the logo's edge; 1 = the same width all the way: 2026-12-05, Eli)...
   crackTipLength: 0.25,       // ...with a tapering tip this long at the front (share of the crack's length)...
   crackVibratePx: 1.5,        // ...and from the click the whole logo vibrates this much (screen px), as the cracks form and on until the second click explodes it...
   crackVibrateInMs: 250,      // ...fading in over this long
@@ -544,6 +548,7 @@ function layersUpdate(dt) { // called every frame: move each layer's volume towa
 // It ends where its 16 bars end (in with 4 bars to go: 4 bars); the ending fade starts on bar 8 (or the next bar line, if it came in later); all fade out together at its end ----
 let layer5At = null; // when (performance.now time) the final layer should start
 let layer5Start = null; // when it actually started (the finished logo only pulses from then on)
+let finalGrowMs = 0;    // how long the final layer plays from where it came in: the logo grows over this
 let finalRun = null; // { inst, len, lastPos, ending: played?, done }
 let endingRun = null; // the ending layer: { inst, vol, from, to, t0, ms }
 function endingStart(inMs) { // from its top, fading in over inMs
@@ -600,6 +605,7 @@ function layer5Update(now) {
   const id = AUDIO.layer5Id; layerInst[id] = inst; layerVol[id] = 0; layerWant[id] = 1; layerFadeIn[id] = AUDIO.layer5FadeInMs; // the pulse and ghosts follow it
   finalRun = len ? { inst, len, startPos, lastPos: startPos, ending: false, done: false } : null;
   layer5Start = now;
+  finalGrowMs = len ? Math.max(len - startPos, 1000) : 30000; // (if its length can't be read: half a minute)
 }
 // ---- Listening to the music: FMOD reports each loop's level as it plays ----
 // meter[id].env: its loudness right now, 0..1 (relative to its own loud parts). meter[id].hit: 1 on a sudden loud hit, fading quickly.
@@ -1460,7 +1466,8 @@ function draw(now) {
     const ramp = layer5Start === null ? 0 : easeInOut(Math.min((now - layer5Start) / CONFIG.pulseEaseInMs, 1));
     const mix = Math.max(0, ...Object.keys(meter).map(id => meter[id].env * (layerVol[id] || 0))); // loudest track, as heard
     pulseEnv += (mix - pulseEnv) * (1 - Math.exp(-dt / (mix > pulseEnv ? CONFIG.pulseAttackMs : CONFIG.pulseReleaseMs)));
-    const scale = (1 + ramp * (CONFIG.pulseSmall + (CONFIG.pulseBig - CONFIG.pulseSmall) * pulseEnv - 1)) * (1 + settleBump(now)); // quiet = small, loud = big
+    const grow = layer5Start === null ? 1 : 1 + (CONFIG.finalGrow - 1) * easeInOut(Math.min((now - layer5Start) / finalGrowMs, 1)); // slowly bigger over the final layer (2026-12-05, Eli)
+    const scale = grow * (1 + ramp * (CONFIG.pulseSmall + (CONFIG.pulseBig - CONFIG.pulseSmall) * pulseEnv - 1)) * (1 + settleBump(now)); // quiet = small, loud = big
     drawGhosts(now, look, scale);
     if (s3) Scene3D.render({ look, now, logoScale: scale }); // the blocks, whole, in their frame
     if (s3) ctx = ctxTop; // the seam light goes over the blocks
