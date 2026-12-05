@@ -858,10 +858,11 @@ window.Scene3D = {
     ensure();
     plan = ready && ready.key === sizeKey() ? ready : makePlan(); ready = null; blend = null;
     if (!plan) return false;
+    const lead = Math.min(...pieces.map(p => plan[p.id].delay)) * 1000; // the first piece leaves the instant you click (it waited ~40 ms: Eli's friend felt it, 2026-12-05); the rest keep their spacing
     pieces.forEach(p => {
       const r = plan[p.id];
       let a = -r.yaw; a = Math.atan2(Math.sin(a), Math.cos(a)); // where it ends up is its scattered spot; its resting turn is its start angle
-      p._hit = 0; p._roll = 0; p._knock = 0; p.delay = r.delay * 1000; p.target = r.end; p.startAngle = a; p.startDist = Math.max(Math.hypot(r.end.x - p.slot.x, r.end.y - p.slot.y), 1e-3);
+      p._hit = 0; p._roll = 0; p._knock = 0; p.delay = r.delay * 1000 - lead; p.target = r.end; p.startAngle = a; p.startDist = Math.max(Math.hypot(r.end.x - p.slot.x, r.end.y - p.slot.y), 1e-3);
       p.flightMs = (r.restAt >= 0 ? r.restAt : r.frames.length / 7 - 1) * FRAME_MS; p.hitMs = r.firstHit >= 0 ? r.firstHit * FRAME_MS : null;
     });
     return true;
@@ -875,7 +876,7 @@ window.Scene3D = {
     pieces.forEach(p => {
       const r = plan[p.id], tm = el - (p.delay || 0), b = blocks[p.id], f = frameAt(r, tm);
       if (tm < p.flightMs + 60) done = false;
-      const m = show(b, tm <= 0); // still in the logo (cracks showing) until it leaves
+      const m = show(b, true); // the cracked shape (worn corners, uneven edges) all the way through the throw (2026-12-05, Eli: "keep it consistent")
       const dep = pocketD(T); if (dep && tm < 80) f.z -= dep * (1 - Math.max(tm, 0) / 80); // starts down in the pocket
       place(b, m, f.x, f.y, f.z, f.q);
       p.pos = toLogo(f.x, -f.y);
@@ -933,13 +934,13 @@ window.Scene3D = {
       if (it && b.liveBody && it.held) b.liveBody = null;
       if (it && b.seat && !it.held) { // being pulled into its slot
         const u = Math.min((now - b.seat.t0) / b.seat.ms, 1), e = u * u * u, s = toScreen(p.slot), zEnd = T / 2 - pocketD(T);
-        x = lerp(b.seat.p0.x, s.x, e); y = lerp(b.seat.p0.y, -s.y, e); z = lerp(b.seat.p0.z, zEnd, e); q = b.seat.q0.clone().slerp(zq(0), Math.min(1, u * 1.6)); a = it.a; inset = u >= 1;
+        x = lerp(b.seat.p0.x, s.x, e); y = lerp(b.seat.p0.y, -s.y, e); z = lerp(b.seat.p0.z, zEnd, e); q = b.seat.q0.clone().slerp(zq(0), Math.min(1, u * 1.6)); a = it.a; inset = true;
         b.h = z - T / 2; b.vh = 0; b.tx = b.ty = b.tvx = b.tvy = 0;
         if (u >= 1) b.seat = null;
       } else if (it && b.liveBody && !it.held) { // riding on a picked-up block: live physics
-        const { S } = units(), o = b.liveBody; x = o.position.x * S; y = o.position.y * S; z = o.position.z * S; q = new THREE.Quaternion(o.quaternion.x, o.quaternion.y, o.quaternion.z, o.quaternion.w); a = it.a; b.h = z - T / 2; b.vh = 0; b.tx = b.ty = b.tvx = b.tvy = 0; inset = false;
+        const { S } = units(), o = b.liveBody; x = o.position.x * S; y = o.position.y * S; z = o.position.z * S; q = new THREE.Quaternion(o.quaternion.x, o.quaternion.y, o.quaternion.z, o.quaternion.w); a = it.a; b.h = z - T / 2; b.vh = 0; b.tx = b.ty = b.tvx = b.tvy = 0; inset = true;
       } else if (it && b.drop) { // dropped onto the other blocks: the physics fall plays back, and it stays as it landed
-        const f = frameAt(b.drop, now - b.drop.t0); x = f.x; y = f.y; z = f.z; q = f.q; a = it.a; b.h = z - T / 2; b.vh = 0; b.tx = b.ty = b.tvx = b.tvy = 0; inset = false;
+        const f = frameAt(b.drop, now - b.drop.t0); x = f.x; y = f.y; z = f.z; q = f.q; a = it.a; b.h = z - T / 2; b.vh = 0; b.tx = b.ty = b.tvx = b.tvy = 0; inset = true;
       } else if (it) {
         x = it.s.x; y = -it.s.y; q = zq(it.ang); a = it.a;
         const dt = b.t ? Math.min(now - b.t, 100) : 16; b.t = now;
@@ -969,7 +970,7 @@ window.Scene3D = {
           if (deg > 0.01) { const wx = b.tx / deg, wy = -b.ty / deg; q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(-wy, wx, 0), deg * Math.PI / 180).multiply(q); }
           if (b.pickQ) { const u = Math.min((now - b.pickT) / CONFIG.pickUprightMs, 1); if (!it.held || u >= 1) b.pickQ = null; else q = b.pickQ.clone().slerp(q, 1 - Math.pow(1 - u, 3)); }
         }
-        inset = phase === 'cracking' || ((phase === 'play' || phase === 'snapping') && p.clicked && !(phase === 'snapping' && (p.gapE || 0) >= 0.5));
+        inset = phase !== 'intro' && !(phase === 'snapping' && (p.gapE || 0) >= 0.5); // always the cracked shape (2026-12-05, Eli), until the cracks stitch shut at the end
       } else { // done: the whole logo, no cracks; it hops a little as it stitches together
         const s = toScreen(p.slot); x = s.x; y = -s.y; q = zq(0); inset = false; z -= pocketD(T);
         const ht = typeof settleStart === 'number' ? (now - settleStart) / CONFIG.stitchHopMs : 9;

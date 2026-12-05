@@ -75,8 +75,8 @@ const CONFIG = {
   shakeExplodeMs: 400,
   shakeCrackPx: 10,           // the first click, as the cracks open (2026-12-05, Eli)
   shakeCrackMs: 160,
-  shakeClickInPx: 3,          // a piece clicking into its spot: slight
-  shakeClickInMs: 180,
+  shakeClickInPx: 10,         // a piece dropping into its spot: as big as the crack shake (2026-12-05, Eli: "wayy bigger")
+  shakeClickInMs: 160,
   // Vibration while a piece's music is playing (held, or clicked in); fades in and out with its layer
   vibratePx: 1.5,             // how far it buzzes when its track is at its loudest, screen px. 0 = off
   vibrateQuiet: 0.25,         // share of that left when its track is quiet (so it never stops completely while playing)
@@ -463,6 +463,7 @@ const AUDIO = {
   layer5FadeInMs: 3000,    // how long the final layer takes to fade in (it comes in where the loops have got to, and ends where its 16 bars end. 2026-12-04, Eli)
   endingInBars: 4,         // the ending layer comes in from its top for the final layer's last this-many bars, fading in over them...
   endingOutBars: 8,        // ...then, once everything else stops, fades out over this many bars (2026-12-04, Eli)
+  finalRepeatPast: 0.5,   // the last piece goes in later than this far through the loop: the final layer plays to the end AND once more, whole (2026-12-05, Eli)
   endingLeadMs: 25,        // start the ending fade (and stop the final layer) this much early, to land on the beat
   layer5Id: 4,             // the fifth layer's slot alongside the four piece loops
   layerFadeOutMs: 300,     // piece index → its looping layer. Plays while held; keeps playing if it's clicked in when let go
@@ -528,7 +529,7 @@ function layersStartAll() { // when the first piece is picked up (2026-12-04, El
   AUDIO.system.update();
 }
 function layersStopAll() {
-  layer5At = null; layer5Start = null; finalRun = null; layerFadeOut.all = 0;
+  if (finalRun) clearTimeout(finalRun.stopTimer); layer5At = null; layer5Start = null; finalRun = null; layerFadeOut.all = 0;
   if (endingRun) { try { endingRun.inst.stop(AUDIO.FMOD.STUDIO_STOP_IMMEDIATE); endingRun.inst.release(); } catch (e) {} endingRun = null; }
   for (const id of Object.keys(layerInst)) { layerInst[id].stop(AUDIO.FMOD.STUDIO_STOP_IMMEDIATE); layerInst[id].release(); delete layerInst[id]; delete meter[id]; }
 }
@@ -573,23 +574,32 @@ function musicEnd(now) {
   for (const id of Object.keys(layerInst)) layerWant[id] = 1; // every track plays
   layer5At = now;
 }
+function finalStop() { // all five (the loops and the final layer) just stop, together, as its last pass ends, before the next downbeat (2026-12-04/05, Eli)
+  if (!finalRun || finalRun.done) return;
+  if (!finalRun.ending) { finalRun.ending = true; endingStart(1); }
+  endingOut(); finalRun.done = true; clearTimeout(finalRun.stopTimer);
+  for (const id of Object.keys(layerInst)) { try { layerInst[id].setVolume(0); layerVol[id] = 0; layerWant[id] = 0; } catch (e) {} }
+  try { finalRun.inst.stop(AUDIO.FMOD.STUDIO_STOP_IMMEDIATE); } catch (e) {}
+  try { AUDIO.system.update(); } catch (e) {} // now, not on the next 20 ms tick
+}
 function layer5Update(now) {
-  if (finalRun && !finalRun.done) { // its last bar: the ending fade; its end: everything stops but that
+  if (finalRun && !finalRun.done) {
     const pos = timelinePos(finalRun.inst);
     if (pos !== null) {
-      const measure = AUDIO.beatsPerMeasure * 60000 / AUDIO.bpm, lead = AUDIO.endingLeadMs;
-      // the ending layer: in from its top on the 1 of the final layer's last endingInBars bars (or the next bar line, if it came in later),
-      // fading in over them; full when everything else stops; then fading out over endingOutBars (2026-12-04, Eli)
-      const endAt = Math.max((Math.round(finalRun.len / measure) - AUDIO.endingInBars) * measure, Math.ceil((finalRun.startPos + 1) / measure) * measure);
-      if (!finalRun.ending && pos >= endAt - lead) { finalRun.ending = true; endingStart(Math.max(finalRun.len - endAt, measure)); }
-      const wrapped = pos < finalRun.lastPos - 1000 && finalRun.lastPos > finalRun.len - 2 * measure; // (looped back to the top: only counts from near its end)
-      if (pos >= finalRun.len - lead || wrapped) {
-        if (!finalRun.ending) { finalRun.ending = true; endingStart(1); }
-        endingOut();
-        finalRun.done = true;
-        // all five (the loops and the final layer) just stop, together, as its 16 bars end (2026-12-04, Eli: "dont fade them out just have them stop")
-        for (const id of Object.keys(layerInst)) { try { layerInst[id].setVolume(0); layerVol[id] = 0; layerWant[id] = 0; } catch (e) {} }
-        try { finalRun.inst.stop(AUDIO.FMOD.STUDIO_STOP_IMMEDIATE); } catch (e) {}
+      const measure = AUDIO.beatsPerMeasure * 60000 / AUDIO.bpm, lead = AUDIO.endingLeadMs, len = finalRun.len;
+      const wrapped = pos < finalRun.lastPos - 1000 && finalRun.lastPos > len - 2 * measure; // looped back to its top (the final layer loops in FMOD; only counts from near its end)
+      // came in more than halfway through: the first time round runs out and it plays once more, whole (2026-12-05, Eli)
+      if (wrapped && finalRun.pass < finalRun.passes) { finalRun.pass++; finalRun.lastPos = pos; return; }
+      const lastPass = finalRun.pass >= finalRun.passes;
+      if (lastPass) {
+        // the ending layer: in from its top on the 1 of the last pass's last endingInBars bars (or the next bar line, if it came in later),
+        // fading in over them; full when everything else stops; then fading out over endingOutBars (2026-12-04, Eli)
+        const lastBars = (Math.round(len / measure) - AUDIO.endingInBars) * measure;
+        const endAt = finalRun.pass > 1 ? lastBars : Math.max(lastBars, Math.ceil((finalRun.startPos + 1) / measure) * measure);
+        if (!finalRun.ending && pos >= endAt - lead) { finalRun.ending = true; endingStart(Math.max(len - endAt, measure)); }
+        // the stop, timed to the millisecond just before the end (not left to the next frame, which could land after the downbeat)
+        if (!finalRun.stopTimer && pos > len / 2 && len - pos <= 300) finalRun.stopTimer = setTimeout(finalStop, Math.max(len - pos - lead, 0));
+        if (pos >= len - lead || wrapped) finalStop(); // (a late frame: stop now)
       }
       finalRun.lastPos = pos;
     }
@@ -603,9 +613,10 @@ function layer5Update(now) {
   AUDIO.system.update();
   const o = {}; let len = null; try { const r = d.getLength(o); len = typeof r === 'number' ? r : o.val; } catch (e) {}
   const id = AUDIO.layer5Id; layerInst[id] = inst; layerVol[id] = 0; layerWant[id] = 1; layerFadeIn[id] = AUDIO.layer5FadeInMs; // the pulse and ghosts follow it
-  finalRun = len ? { inst, len, startPos, lastPos: startPos, ending: false, done: false } : null;
+  const passes = len && startPos > len * AUDIO.finalRepeatPast ? 2 : 1; // more than halfway through: once more, whole
+  finalRun = len ? { inst, len, startPos, lastPos: startPos, ending: false, done: false, pass: 1, passes } : null;
   layer5Start = now;
-  finalGrowMs = len ? Math.max(len - startPos, 1000) : 30000; // (if its length can't be read: half a minute)
+  finalGrowMs = len ? Math.max(len - startPos + (passes - 1) * len, 1000) : 30000; // the logo grows over all of it (if its length can't be read: half a minute)
 }
 // ---- Listening to the music: FMOD reports each loop's level as it plays ----
 // meter[id].env: its loudness right now, 0..1 (relative to its own loud parts). meter[id].hit: 1 on a sudden loud hit, fading quickly.
