@@ -25,7 +25,13 @@
   #keys { right: 38px; text-align: right; }
   #vol { position: fixed; top: 112px; right: 38px; display: flex; align-items: center; gap: 8px; font: 500 12px/1.6 var(--type); color: #8a8984; }
   #vol input { width: 90px; accent-color: #8a8984; cursor: pointer; }
-  #keys b { display: inline-block; min-width: 1.4em; padding: 0 3px; border: 1px solid #aaa; border-radius: 3px; font-weight: 500; text-align: center; margin-left: 6px; }
+  /* Look and Throw: little rounded buttons to click or tap (2026-12-05, Eli: tappable on phones, no letter keys shown; T and L still work) */
+  #keys { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+  #keys button { pointer-events: auto; font: inherit; color: inherit; background: transparent; border: 1px solid #b5b4ae; border-radius: 6px;
+                 padding: 2px 9px; min-height: 24px; cursor: pointer; -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+  #keys button:hover { border-color: #8a8984; }
+  #keys button:active { transform: scale(0.96); }
+  @media (pointer: coarse) { #keys button { min-height: 32px; padding: 4px 12px; } #vol { top: 124px; } } /* a bit bigger for fingers */
   #cover { position: fixed; inset: 0; z-index: 100; background: #f7f6f2; transition: opacity .9s ease; } /* over everything until it's all loaded, then fades away (2026-12-05, Eli) */
   #cover.gone { opacity: 0; pointer-events: none; }
   .corner, #vol { z-index: 101; } /* the corner words and the volume slider sit above the cover: there from the start, only the logo fades in (2026-12-05, Eli) */
@@ -40,14 +46,12 @@
 <div id="prompt" class="words hidden">Click the logo</div>
 <div id="endnote" class="words hidden">[end: wall of sound, then opens into the website] · click to restart</div>
 <div id="demo" class="corner">Eli Smirin<br>Interactive Logo Study</div>
-<div id="keys" class="corner">
-  Light / dark look <b>T</b>
-</div>
+<div id="keys" class="corner"></div>
 <label id="vol">Volume <input type="range" min="0" max="100" value="80" aria-label="Volume"></label>
 <script>
 // Test build of the opening screen, with no sound.
 // Follows Design/logo-piece-spec.md. The logo is the Antfood trapezoid with its black circle,
-// cut into 7 pieces along Eli's sketch (CONFIG.cutSet; 4 = the earlier 4-piece sketch).
+// cut into 6 pieces along Eli's sketch (CONFIG.cutSet; 7 and 4 = the earlier sketches).
 
 // ---- Tunable values (all sizes are relative to the logo, so any screen behaves the same) ----
 const CONFIG = {
@@ -113,6 +117,8 @@ const CONFIG = {
   showPrompt: false,          // the "Click the logo" words under the logo at the start (off: 2026-12-04, Eli)
   loadMaxWaitMs: 12000,       // the page fades in once everything's loaded, or after this long whatever happens (2026-12-05, Eli)
   loadFadeMs: 900,            // ...over this long (also the #cover transition in the style)
+  loadFaintOpacity: 0.12,     // while loading: the logo shows this faint (see-through, clearly not ready)...
+  loadFinishMs: 350,          // ...filling in solid from the circle outward as things load; once all's in, the rest fills in over about this long, then the fade
   showEndNote: false,         // the "[end: wall of sound...] · click to restart" words at the end (off: 2026-12-04, Eli)
   wrongFlashMs: 450,          // dropped over the logo but not in its own slot: the piece flashes red this long (2026-12-04, Eli)
   wrongFlashColor: '#e0262b', // ...this red
@@ -132,7 +138,7 @@ const CONFIG = {
   // Lifting a held piece (its shadow: see lightSlope etc. under Blocks)
   liftUpMs: 120,              // how fast the shadow appears on pickup
   liftDownMs: 200,            // how fast it fades when let go
-  cutSet: 7,              // which of Eli's sketches cuts the logo: 7 pieces (2026-12-05) or 4 (the first sketch, with its 4 loops)
+  cutSet: 6,              // which of Eli's sketches cuts the logo: 6 pieces (2026-12-06, minilayer3 folded into 4), 7 (2026-12-05) or 4 (the first sketch, with its 4 loops)
   cutWobble: 1,           // 1 = hand-drawn wobble like the sketch, 0 = straight cuts
   explodeMs: 1000,            // each piece's flight, landing and settle (was 700, then 800)
   explodeLandAt: 0.7,         // it lands this far through (0..1); before that it's in the air
@@ -364,7 +370,7 @@ function cutBand(pts, hw) {
   }
   return [...L, ...Rt.reverse()];
 }
-function makePieces() { return CONFIG.cutSet === 4 ? makePieces4() : makePieces7(); }
+function makePieces() { return CONFIG.cutSet === 4 ? makePieces4() : makePieces7(CONFIG.cutSet === 6 ? SKETCH6 : SKETCH7); }
 function makePieces4() {
   const [TL, TR, BR, BL] = TRAP;
   const cA1 = cut(P.top, P.K, 11), cA2 = cut(P.K, P.J, 12), cB = cut(P.K, P.right, 13),
@@ -387,6 +393,14 @@ const SKETCH7 = [ // Eli's second 7-piece sketch (2026-12-05, Design/sketches/se
   [[398, 432], [400, 440], [403, 448], [406, 455], [410, 462], [415, 468], [421, 474], [427, 480], [434, 485], [441, 489], [449, 494], [457, 498], [465, 501], [474, 504], [483, 506], [492, 509], [501, 511], [510, 512], [514, 513]], // lower-right
   [[341, 447], [341, 455], [342, 464], [343, 472], [344, 480], [344, 488], [345, 496], [346, 504], [347, 511], [347, 520], [348, 522]], // bottom
   [[297, 429], [293, 436], [289, 443], [283, 448], [277, 453], [270, 458], [263, 462], [255, 466], [247, 470], [239, 473], [230, 475], [220, 476], [212, 477], [203, 479], [194, 480]], // lower-left
+];
+const SKETCH6 = [ // Eli's 6-piece sketch (2026-12-06, Design/sketches/six-piece-cuts.png; same 700×700 frame), traced; clockwise from the upper-left crack
+  [[282, 315], [277, 310], [271, 302], [264, 295], [257, 288], [250, 281], [244, 273], [241, 265]], // upper-left
+  [[352, 280], [354, 269], [356, 259], [357, 249], [360, 240], [364, 230], [368, 220], [373, 212], [379, 204], [385, 196], [390, 186], [396, 179]], // top, curving up and right
+  [[430, 388], [444, 387], [452, 386], [460, 385], [472, 385], [479, 384]], // right
+  [[389, 438], [393, 445], [399, 454], [404, 463], [410, 471], [417, 478], [425, 484], [433, 489], [443, 493], [453, 497], [464, 499], [475, 501], [486, 502], [497, 503], [509, 504]], // lower-right
+  [[303, 432], [296, 435], [289, 442], [284, 451], [282, 462], [281, 472], [280, 482], [280, 493], [280, 503], [281, 514]], // bottom-left hook
+  [[273, 391], [262, 391], [255, 392], [248, 392], [241, 392], [234, 392], [227, 392], [220, 391]], // left
 ];
 // sketch px → logo units: the sketch's trapezoid (top y 174.5, bottom 524.5, sides 260.5→175.5 and 438.5→523.5) onto TRAP
 function u7(x, y) {
@@ -434,8 +448,8 @@ function sketchCut(px, seed) { // a traced crack: from the circle to the logo's 
     return { x: p.x - (b.y - a.y) / L * off, y: p.y + (b.x - a.x) / L * off };
   });
 }
-function makePieces7() { // piece i lies between crack i and the next one clockwise: 1 top-left, 2 top (the wedge between the curve and the straight crack), 3 top-right, 4 right, 5 bottom-right, 6 bottom-left, 7 left
-  CUTS = SKETCH7.map((px, i) => sketchCut(px, 21 + i));
+function makePieces7(sketch) { // piece i lies between crack i and the next one clockwise. 7-piece: 1 top-left, 2 top (the wedge between the curve and the straight crack), 3 top-right, 4 right, 5 bottom-right, 6 bottom-left, 7 left. 6-piece: top-left, top-right, right, bottom, bottom-left, left
+  CUTS = sketch.map((px, i) => sketchCut(px, 21 + i));
   return CUTS.map((a, i) => {
     const b = CUTS[(i + 1) % CUTS.length], sa = trapPos(a[a.length - 1]); let sb = trapPos(b[b.length - 1]); if (sb < sa) sb += 4;
     const corners = []; for (let k = Math.floor(sa) + 1; k < sb; k++) corners.push(TRAP[k % 4]);
@@ -538,6 +552,7 @@ const AUDIO = {
   },
   layers4: { 0: 'layer1', 1: 'layer2', 2: 'layer3', 3: 'layer4' },
   layers7: { 0: 'mini1', 1: 'mini2', 2: 'mini3', 3: 'mini4', 4: 'mini5', 5: 'mini6', 6: 'mini7' },
+  layers6: { 0: 'mini1', 1: 'mini2', 2: 'mini4', 3: 'mini5', 4: 'mini6', 5: 'mini7' }, // 6-piece cut (2026-12-06, Eli: minilayer3 is folded into 4): clockwise top-left, top-right, right, bottom, bottom-left, left
   // All four loops start together, silent, at the explosion, so they stay in sync. Grabbing a piece fades its layer in;
   // letting go outside its spot fades it out. A clicked-in piece's layer keeps playing.
   layerFadeInMs: 100,
@@ -556,8 +571,10 @@ const AUDIO = {
   scrapeFullSpeed: 1.5,    // Scrape's Speed = 1 at this sliding speed (m/s); slides peak around 0.5-1.2
   scrapeSmooth: 0.35,      // how quickly Speed follows the slide each frame (1 = instantly)
   status: 'loading…', system: null, desc: {},
+  load: { engine: false, got: {}, total: {} }, // how far the loading has got (for the loading logo)
 };
-AUDIO.layers = CONFIG.cutSet === 4 ? AUDIO.layers4 : AUDIO.layers7; // piece number → its loop
+AUDIO.layers = CONFIG.cutSet === 4 ? AUDIO.layers4 : CONFIG.cutSet === 6 ? AUDIO.layers6 : AUDIO.layers7; // piece number → its loop
+if (CONFIG.cutSet === 6) AUDIO.events.mini3 = null; // the 6-piece cut doesn't use minilayer3 (its part is in 4 now), so don't load it
 // iPhone (2026-12-04, Eli: plays only with the ringer on): ask for "playback" audio, like a music app, so the silent switch
 // doesn't mute it (iOS 17 and later; older iPhones ignore this). Must be set before the audio starts.
 try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
@@ -565,6 +582,7 @@ async function initAudio() {
   try {
     const createFMOD = (await import('./fmod/fmodstudio.js')).default;
     const FMOD = await createFMOD({ INITIAL_MEMORY: 64 * 1024 * 1024, window }); // FMOD unlocks audio on the first click
+    AUDIO.load.engine = true;
     const sys = FMOD.Studio_System_Create(), core = sys.getCoreSystem();
     core.setDSPBufferSize(AUDIO.bufferSize, 2); // smaller = less delay, but too small can crackle
     core.setSoftwareFormat(48000, FMOD.SPEAKERMODE_STEREO, 0);
@@ -572,7 +590,15 @@ async function initAudio() {
     sys.initialize(1024, FMOD.STUDIO_INIT_NORMAL, FMOD.INIT_NORMAL, null);
     document.addEventListener('visibilitychange', () => { if (document.hidden) core.mixerSuspend(); else { core.mixerResume(); unlockAudio(); } });
     for (const b of AUDIO.banks) { // no-store: always get the latest build
-      const data = await fetch(AUDIO.bankDir + b, { cache: 'no-store' }).then(r => { if (!r.ok) throw new Error(b + ' not found'); return r.arrayBuffer(); });
+      const data = await fetch(AUDIO.bankDir + b, { cache: 'no-store' }).then(async r => { // read in chunks, counting, for the loading logo's fill
+        if (!r.ok) throw new Error(b + ' not found');
+        const total = +r.headers.get('content-length') || 0; if (total) AUDIO.load.total[b] = total;
+        if (!r.body || !total) return r.arrayBuffer();
+        const reader = r.body.getReader(), buf = new Uint8Array(total); let at = 0;
+        for (;;) { const { done, value } = await reader.read(); if (done) break; if (at + value.length > total) return null; buf.set(value, at); at += value.length; AUDIO.load.got[b] = at; }
+        return at === total ? buf.buffer : null;
+      }) || await fetch(AUDIO.bankDir + b, { cache: 'no-store' }).then(r => r.arrayBuffer()); // (size didn't match what the server said: plain download)
+      AUDIO.load.got[b] = AUDIO.load.total[b] = data.byteLength;
       sys.loadBankMemory(data, data.byteLength, FMOD.STUDIO_LOAD_MEMORY, FMOD.STUDIO_LOAD_BANK_NORMAL);
     }
     for (const [key, path] of Object.entries(AUDIO.events)) {
@@ -870,7 +896,7 @@ window.pieceTouched = p => {
 // can play instantly on the first click"): a cover in the background color hides the page until the sound engine, both banks,
 // every sound's samples, the 3D scene and its throw are all ready; then it fades away and clicks work. If something fails or
 // takes too long (loadMaxWaitMs), it fades in anyway, so the page is never stuck blank ----
-let pageReady = false;
+let pageReady = false, pageReadyAt = 0;
 const loadStart = performance.now();
 function samplesLoaded() {
   const F = AUDIO.FMOD; if (!F) return false;
@@ -880,12 +906,57 @@ function loadCheck() {
   const audioOk = AUDIO.status.startsWith('error') || (AUDIO.system && samplesLoaded());
   const sceneOk = window.Scene3D && (Scene3D.failed || (Scene3D.ok && Scene3D.planned()));
   if ((audioOk && sceneOk) || performance.now() - loadStart > CONFIG.loadMaxWaitMs) {
-    pageReady = true; try { window.getSelection()?.removeAllRanges(); } catch (e) {} const cv = document.getElementById('cover'); cv.style.transitionDuration = CONFIG.loadFadeMs + 'ms'; cv.classList.add('gone');
-    setTimeout(() => cv.remove(), CONFIG.loadFadeMs + 100); return;
+    pageReady = true; pageReadyAt = performance.now(); try { window.getSelection()?.removeAllRanges(); } catch (e) {} // (the loading logo finishes its fill, then the cover fades: see loadDraw)
+    setTimeout(() => { const cv = document.getElementById('cover'); if (cv && !loadFading) { loadFading = true; cv.classList.add('gone'); setTimeout(() => cv.remove(), CONFIG.loadFadeMs + 100); } }, CONFIG.loadFinishMs * 3); // (and if frames aren't being drawn, a tab in the background: fade anyway)
+    return;
   }
   setTimeout(loadCheck, 50);
 }
 setTimeout(loadCheck, 50);
+// The loading logo (2026-12-05, Eli: "the screen is blank in the beginnign ... what if its a see throwugh ish logo but the black gets
+// filled in from the center outward as it loads in"): on the cover, right away, the logo faint and see-through (so it's clearly not
+// ready to click), filling in solid from the circle outward as things load. Once everything's in, the fill finishes, and the cover
+// fades away onto the real logo in the same spot ----
+const loadCv = document.createElement('canvas'); loadCv.style.cssText = 'position:absolute;inset:0;width:100%;height:100%';
+document.getElementById('cover').appendChild(loadCv);
+let loadShown = 0, loadLast = performance.now(), loadFading = false;
+function loadProgress(now) { // 0..1, roughly how much is loaded: the sound engine, then the sound banks (by the byte), the sounds, the 3D throw
+  const L = AUDIO.load, t = (now - loadStart) / 1000;
+  if (AUDIO.status.startsWith('error')) return 0.9;
+  // the parts, each its share of the fill, added up (they load side by side): the sound engine starting (no count for that, so it
+  // creeps), the sound banks (by the byte), the sounds getting ready, and the 3D throw being worked out (by each throw tried)
+  const engine = L.engine ? 1 : 1 - Math.exp(-t / 2.5);
+  let got = 0, tot = 0; for (const b of AUDIO.banks) { got += L.got[b] || 0; tot += L.total[b] || (b.includes('strings') ? 2e3 : 5e6); }
+  const sounds = AUDIO.system ? (samplesLoaded() ? 1 : 0.3) : 0;
+  const thr = window.Scene3D ? (Scene3D.failed ? 1 : Scene3D.planProgress ? Scene3D.planProgress() : 0) : 0;
+  return 0.1 * engine + 0.5 * Math.min(got / tot, 1) + 0.1 * sounds + 0.3 * thr;
+}
+function loadDraw(now) {
+  if (!document.getElementById('cover')) return;
+  const dt = Math.min(now - loadLast, 100); loadLast = now;
+  const goal = pageReady ? 1 : loadProgress(now);
+  loadShown += (goal - loadShown) * (1 - Math.exp(-dt / (pageReady ? CONFIG.loadFinishMs / 4 : 300)));
+  if (pageReady && !loadFading && (loadShown > 0.995 || now - pageReadyAt > CONFIG.loadFinishMs * 2)) { // filled: fade the cover away onto the real logo
+    loadFading = true; const cv = document.getElementById('cover'); cv.style.transitionDuration = CONFIG.loadFadeMs + 'ms'; cv.classList.add('gone');
+    setTimeout(() => cv.remove(), CONFIG.loadFadeMs + 100);
+  }
+  const g = loadCv.getContext('2d'), w = Math.round(W * dpr), h = Math.round(H * dpr);
+  if (loadCv.width !== w || loadCv.height !== h) { loadCv.width = w; loadCv.height = h; }
+  g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+  if (!(window.Scene3D && Scene3D.failed) && CONFIG.logoStyle !== 'walls') { // where the 3D logo shows: down in its pocket, a touch lower and smaller
+    const T = CONFIG.blockThick * R, dep = CONFIG.pocketDepth * T, D = CONFIG.cam3dDist * H, k = D / (D + dep);
+    g.translate(C.x, C.y); g.scale(k, k); g.translate(-C.x, -C.y + (CONFIG.camTilt || 0) * dep);
+  }
+  const ink = LOOKS[CONFIG.look].ink, cx = C.x + CIRCLE.c.x * R, cy = C.y + CIRCLE.c.y * R, r0 = CIRCLE.r * R;
+  const far = Math.max(...TRAP.map(q => Math.hypot(C.x + q.x * R - cx, C.y + q.y * R - cy)));
+  g.fillStyle = `rgba(${ink},${CONFIG.loadFaintOpacity})`; g.fill(logoPath, 'evenodd'); // the faint logo
+  const rr = r0 + (far + 1 - r0) * loadShown; // the solid fill's front, from the circle out to the farthest corner
+  if (loadShown > 0.001) { // a clean, sharp circle (2026-12-06, Eli: "shouldnt have a fuzzy outline, it hsould be clean")
+    g.save(); g.clip(logoPath, 'evenodd'); g.fillStyle = `rgb(${ink})`; g.beginPath(); g.arc(cx, cy, rr, 0, 2 * Math.PI); g.fill(); g.restore();
+  }
+  requestAnimationFrame(loadDraw);
+}
+requestAnimationFrame(loadDraw);
 function wrongFlash(p) { // 0..1: how red the piece is now (quick in, eased out)
   if (!p.wrongAt) return 0; const t = (performance.now() - p.wrongAt) / CONFIG.wrongFlashMs; if (t >= 1) { p.wrongAt = 0; return 0; }
   return CONFIG.wrongFlashAmount * (t < 0.12 ? t / 0.12 : Math.pow(1 - (t - 0.12) / 0.88, 2));
@@ -1818,15 +1889,21 @@ function restart() {
   phase = 'intro'; crackStart = null;
 }
 
-window.addEventListener('keydown', e => { // T switches between the two looks, for comparing
-  if (e.key === 't' || e.key === 'T') { CONFIG.look = CONFIG.look === 'light' ? 'dark' : 'light'; document.body.style.background = LOOKS[CONFIG.look].bg; }
+function toggleLook() { CONFIG.look = CONFIG.look === 'light' ? 'dark' : 'light'; document.body.style.background = LOOKS[CONFIG.look].bg; const cv = document.getElementById('cover'); if (cv) cv.style.background = LOOKS[CONFIG.look].bg; updateKeys(); }
+function toggleThrow() { CONFIG.throwStyle = CONFIG.throwStyle === 'high' ? 'low' : 'high'; Object.assign(CONFIG, THROWS[CONFIG.throwStyle]); window.Scene3D?.reset(); updateKeys(); } // re-plans the throw
+window.addEventListener('keydown', e => { // T and L still work on a keyboard (not shown any more: the buttons are)
+  if (e.key === 't' || e.key === 'T') toggleLook();
   if (e.key === 'c' || e.key === 'C') CONFIG.circleOutlines = !CONFIG.circleOutlines;
   // (the B key that switched to the flat 2D explosion is gone: 2026-12-04, Eli)
-  if (e.key === 'l' || e.key === 'L') { CONFIG.throwStyle = CONFIG.throwStyle === 'high' ? 'low' : 'high'; Object.assign(CONFIG, THROWS[CONFIG.throwStyle]); window.Scene3D?.reset(); } // re-plans the throw
+  if (e.key === 'l' || e.key === 'L') toggleThrow();
   updateKeys();
 });
-function updateKeys() { // the corner list of toggle keys
-  keysEl.innerHTML = `Look <b>T</b><br>Throw: ${CONFIG.throwStyle} <b>L</b>`;
+keysEl.innerHTML = '<button type="button" id="lookBtn"></button><button type="button" id="throwBtn"></button>';
+document.getElementById('lookBtn').addEventListener('click', e => { toggleLook(); e.currentTarget.blur(); });
+document.getElementById('throwBtn').addEventListener('click', e => { toggleThrow(); e.currentTarget.blur(); });
+function updateKeys() { // the corner buttons show what's on
+  document.getElementById('lookBtn').textContent = 'Look: ' + CONFIG.look;
+  document.getElementById('throwBtn').textContent = 'Throw: ' + CONFIG.throwStyle;
   promptEl.style.color = endEl.style.color = LOOKS[CONFIG.look].text; endEl.style.color = LOOKS[CONFIG.look].hint;
 }
 updateKeys();

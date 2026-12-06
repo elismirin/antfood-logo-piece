@@ -321,8 +321,9 @@ function okSpot(p, r, others) {
   return true;
 }
 const sizeKey = () => [W, H, R].join('x');
-function makePlan() {
-  const t0 = performance.now(), out = [], placed = []; let fallbacks = 0;
+// working out the throw, one simulated throw at a time: yields how far along it is (0..1) after each, returns the plan
+function* planSteps() {
+  const t0 = performance.now(), out = [], placed = []; let fallbacks = 0, pi = 0;
   for (const p of pieces) {
     const s = toScreen(p.slot), ang = Math.atan2(-p.slot.y, p.slot.x), ux = Math.cos(ang), uy = -Math.sin(ang), e = edge();
     const tx = ux > 0 ? (W - e - s.x) / ux : ux < 0 ? (e - s.x) / ux : Infinity, ty = uy > 0 ? (H - e - s.y) / uy : uy < 0 ? (e - s.y) / uy : Infinity;
@@ -330,6 +331,7 @@ function makePlan() {
     let vh = CONFIG.phys3dOut, best = null, firstFlat = null; const delay = Math.random() * (CONFIG.explodeStaggerMs || 0) / 1000; // when it leaves (s after the click)
     for (let k = 0; k < CONFIG.phys3dTries; k++) {
       const r = simulate(p, { vh, delay, others: placed });
+      yield (pi + (k + 1) / CONFIG.phys3dTries) / pieces.length;
       if (okSpot(p, r, placed)) { best = r; break; }
       if (r.flat && r.restAt >= 0 && (!firstFlat || Math.abs(Math.sin(r.yaw / 2)) > Math.abs(Math.sin(firstFlat.yaw / 2)))) { const q = toScreen(r.end), e = edge(); if ((CONFIG.screenWall ? (q.x > e && q.x < W - e && q.y > e && q.y < H - e) : onScreen(p, q, -r.yaw)) && offLogo(p, q, -r.yaw)) firstFlat = r; } // fallback: the most-turned one that's flat, on screen and off the logo
       if (r.restAt >= 0 && !CONFIG.edgeBounce) vh *= Math.min( // (bouncing off the edges: always full power)
@@ -337,14 +339,34 @@ function makePlan() {
     }
     if (!best) { best = firstFlat; fallbacks++; }
     if (!best) return null;
-    best.bound = p.bound; placed.push(best); out[p.id] = best;
+    best.bound = p.bound; placed.push(best); out[p.id] = best; pi++;
+    yield pi / pieces.length;
   }
   out.ms = performance.now() - t0; out.fallbacks = fallbacks; out.key = sizeKey();
   return out;
 }
-function prepare() { // work the throw out ahead of time (while the logo just sits there), so the click doesn't stall
-  clearTimeout(prepTimer);
-  prepTimer = setTimeout(() => { if (phase === 'intro' || phase === 'done') ready = makePlan(); }, 400);
+function makePlan() { const g = planSteps(); let r; do r = g.next(); while (!r.done); return r.value; } // all at once (when there's no plan ready at the click)
+// work the throw out ahead of time (while the logo just sits there), so the click doesn't stall. It works in short slices
+// (about 10 ms each), letting the page draw between them, so the loading logo keeps filling instead of freezing while it works
+// (2026-12-06, Eli: "the loading, always pauses at a certain point")
+let planJob = null, planFrac = 0;
+function prepare() {
+  clearTimeout(prepTimer); planJob = null; planFrac = 0;
+  prepTimer = setTimeout(() => {
+    if (!(phase === 'intro' || phase === 'done')) return;
+    const g = planSteps(), job = planJob = {};
+    const slice = () => {
+      if (planJob !== job) return; // started over (a resize) or no longer wanted (the click came first)
+      const t = performance.now();
+      for (;;) {
+        const r = g.next();
+        if (r.done) { planJob = null; planFrac = 1; ready = r.value; return; }
+        planFrac = r.value; if (performance.now() - t > 10) break;
+      }
+      setTimeout(slice, 0);
+    };
+    slice();
+  }, 400);
 }
 
 // ---- building the scene ----
@@ -872,12 +894,13 @@ function dropSim(p) {
 window.Scene3D = {
   ok: false,
   crackedOutline: p => insetPoints(p, scaled(CONFIG.introGap3dPx ?? CONFIG.introGapPx) / 2 * R), // a piece's cracked shape, screen px around its center (for checking shapes)
+  planProgress: () => ready ? 1 : planFrac, // 0..1: how far along working out the throw is (for the loading logo)
   planned: () => !!ready, // the throw is worked out ahead (the page waits for it before fading in: 2026-12-05, Eli)
   edge,
   // the explosion click: throw the pieces (worked out ahead of time if possible). false = couldn't (then: the scripted flight)
   start() {
     ensure();
-    plan = ready && ready.key === sizeKey() ? ready : makePlan(); ready = null; blend = null;
+    planJob = null; plan = ready && ready.key === sizeKey() ? ready : makePlan(); ready = null; blend = null;
     if (!plan) return false;
     const lead = Math.min(...pieces.map(p => plan[p.id].delay)) * 1000; // the first piece leaves the instant you click (it waited ~40 ms: Eli's friend felt it, 2026-12-05); the rest keep their spacing
     pieces.forEach(p => {
