@@ -53,7 +53,8 @@ function insetPoints(p, hw, widthAt) { // widthAt(x, y) (logo units): a crack's 
   const pts = outlinePoints(p).filter((q, i, A) => { const o = A[(i - 1 + A.length) % A.length]; return Math.hypot(q.x - o.x, q.y - o.y) > 0.5; }), n = pts.length, d = [], nrm = []; // (no near-duplicate corners: where an arc meets a cut there were two a hair apart, and the tiny edge between threw the corner off)
   for (let i = 0; i < n; i++) {
     const a = pts[i], b = pts[(i + 1) % n], dx = b.x - a.x, dy = b.y - a.y, L = Math.hypot(dx, dy) || 1;
-    const cut = onCut(a.x / R + p.slot.x, a.y / R + p.slot.y) && onCut(b.x / R + p.slot.x, b.y / R + p.slot.y);
+    const cut = onCut(a.x / R + p.slot.x, a.y / R + p.slot.y) && onCut(b.x / R + p.slot.x, b.y / R + p.slot.y)
+      && onCut((a.x + b.x) / 2 / R + p.slot.x, (a.y + b.y) / 2 / R + p.slot.y); // (and its middle: a side running from one crack's end straight to the next crack's end is the logo's edge, not a crack)
     let nx = -dy / L, ny = dx / L; const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
     if (!inPolyPts(pts, mx + nx * 0.5, my + ny * 0.5)) { nx = -nx; ny = -ny; } // point inward
     d.push(cut ? (widthAt ? widthAt(mx / R + p.slot.x, my / R + p.slot.y) : hw) : 0); nrm.push({ x: nx, y: ny });
@@ -76,7 +77,25 @@ function insetPoints(p, hw, widthAt) { // widthAt(x, y) (logo units): a crack's 
     }
     const k = d[i] ? i : j; return { x: v.x + nrm[k].x * d[k], y: v.y + nrm[k].y * d[k] };
   });
-  return roughen(out, d, nrm, p);
+  return untangle(roughen(out, d, nrm, p));
+}
+// an outline that crosses itself (it can fold over where a crack meets the edge at a sharp angle): the little loop is cut off at the crossing.
+// Left in, the filled shape drew a stray dark sliver across the see-through piece (2026-12-05, Eli)
+function untangle(P) {
+  const cr = (o, a, b) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  for (let guard = 0; guard < 50; guard++) {
+    const n = P.length; let hit = null;
+    for (let i = 0; i < n && !hit; i++) for (let j = i + 2; j < n; j++) {
+      if (i === 0 && j === n - 1) continue;
+      const a = P[i], b = P[i + 1], c = P[j], d = P[(j + 1) % n], d1 = cr(a, b, c), d2 = cr(a, b, d), d3 = cr(c, d, a), d4 = cr(c, d, b);
+      if (d1 * d2 < 0 && d3 * d4 < 0) { const t = d3 / (d3 - d4); hit = { i, j, x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }; break; }
+    }
+    if (!hit) return P;
+    const { i, j } = hit, x = { x: hit.x, y: hit.y };
+    P = j - i <= n / 2 ? [...P.slice(0, i + 1), x, ...P.slice(j + 1)] // drop the shorter way round between the two crossing edges
+                       : [x, ...P.slice(i + 1, j + 1)];
+  }
+  return P;
 }
 // the crack edges as in Eli's reference photo (2026-12-05): a little uneven along their length, and the pieces' corners
 // worn round where a crack meets the logo's edge or the circle, so each crack opens into a small notch there
@@ -102,6 +121,7 @@ function roughen(out, d, nrm, p) {
   const walk = (i, dir, dist) => { let k = i, left = dist; for (let s = 0; s < N; s++) { const nk = (k + dir + N) % N, L = Math.hypot(pts[nk].x - pts[k].x, pts[nk].y - pts[k].y); if (L >= left) { const t = left / L; return { at: k, pt: { x: pts[k].x + (pts[nk].x - pts[k].x) * t, y: pts[k].y + (pts[nk].y - pts[k].y) * t } }; } left -= L; k = nk; if (k !== i) drop[k] = true; } return null; };
   for (let i = 0; i < N; i++) {
     if (!corner[i]) continue;
+    if (!CONFIG.chipOuterEdge && Math.abs(Math.hypot(pts[i].x - p.hole.x * R, pts[i].y - p.hole.y * R) - CIRCLE.r * R) > 1) continue; // where a crack meets the logo's outer edge: no chip, so the side along the indent's wall stays fully flat (2026-12-05, Eli)
     const v = pts[i], lx = v.x / R + p.slot.x, ly = v.y / R + p.slot.y, c = corner[i] * 2 * CONFIG.crackChip * (0.7 + 0.6 * crackHash(lx * 31, ly * 17));
     const A = walk(i, -1, c), B = walk(i, 1, c); if (!A || !B) continue;
     drop[i] = true; const curve = [];
@@ -459,7 +479,7 @@ function setInset(b, p, hw, widthAt) {
 // the block's edges without the ones along its cuts (for the whole-logo ghost: no seams)
 function outerOnly(eg, p) {
   const a = eg.attributes.position.array, keep = [], cut = (x, y) => onCut(x / R + p.slot.x, -y / R + p.slot.y);
-  for (let i = 0; i < a.length; i += 6) if (!(cut(a[i], a[i + 1]) && cut(a[i + 3], a[i + 4]))) keep.push(...a.slice(i, i + 6));
+  for (let i = 0; i < a.length; i += 6) if (!(cut(a[i], a[i + 1]) && cut(a[i + 3], a[i + 4]) && cut((a[i] + a[i + 3]) / 2, (a[i + 1] + a[i + 4]) / 2))) keep.push(...a.slice(i, i + 6));
   eg.dispose(); const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(keep, 3)); return g;
 }
 // a thin strip just inside the top edge: bright where the edge faces the light, dark where it faces away
@@ -851,6 +871,7 @@ function dropSim(p) {
 
 window.Scene3D = {
   ok: false,
+  crackedOutline: p => insetPoints(p, scaled(CONFIG.introGap3dPx ?? CONFIG.introGapPx) / 2 * R), // a piece's cracked shape, screen px around its center (for checking shapes)
   planned: () => !!ready, // the throw is worked out ahead (the page waits for it before fading in: 2026-12-05, Eli)
   edge,
   // the explosion click: throw the pieces (worked out ahead of time if possible). false = couldn't (then: the scripted flight)

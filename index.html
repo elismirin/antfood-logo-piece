@@ -47,7 +47,7 @@
 <script>
 // Test build of the opening screen, with no sound.
 // Follows Design/logo-piece-spec.md. The logo is the Antfood trapezoid with its black circle,
-// cut into 4 pieces along Eli's sketch.
+// cut into 7 pieces along Eli's sketch (CONFIG.cutSet; 4 = the earlier 4-piece sketch).
 
 // ---- Tunable values (all sizes are relative to the logo, so any screen behaves the same) ----
 const CONFIG = {
@@ -116,6 +116,7 @@ const CONFIG = {
   crackJag: 0.5,              // the crack edges a little uneven, as in Eli's reference photo: up to this share of the half-width pulled in (0 = straight)
   crackJagStep: 2.5,          // ...changing every this-many half-widths along the crack
   crackChip: 1.8,             // the pieces' corners worn round where a crack meets the logo's edge or the circle: about this many crack widths in from the corner (0 = sharp)
+  chipOuterEdge: false,       // ...but not where a crack meets the logo's outer edge: a piece's side along the indent's wall stays fully flat, to tell where it goes (2026-12-05, Eli). true = worn there too
   crackTaper: 1,              // ...running out from the circle: this narrow at the circle (share of the width at the logo's edge; 1 = the same width all the way: 2026-12-05, Eli)...
   crackTipLength: 0.25,       // ...with a tapering tip this long at the front (share of the crack's length)...
   crackVibratePx: 1.5,        // ...and from the click the whole logo vibrates this much (screen px), as the cracks form and on until the second click explodes it...
@@ -125,6 +126,7 @@ const CONFIG = {
   // Lifting a held piece (its shadow: see lightSlope etc. under Blocks)
   liftUpMs: 120,              // how fast the shadow appears on pickup
   liftDownMs: 200,            // how fast it fades when let go
+  cutSet: 7,              // which of Eli's sketches cuts the logo: 7 pieces (2026-12-05) or 4 (the first sketch, with its 4 loops)
   cutWobble: 1,           // 1 = hand-drawn wobble like the sketch, 0 = straight cuts
   explodeMs: 1000,            // each piece's flight, landing and settle (was 700, then 800)
   explodeLandAt: 0.7,         // it lands this far through (0..1); before that it's in the air
@@ -356,7 +358,8 @@ function cutBand(pts, hw) {
   }
   return [...L, ...Rt.reverse()];
 }
-function makePieces() {
+function makePieces() { return CONFIG.cutSet === 4 ? makePieces4() : makePieces7(); }
+function makePieces4() {
   const [TL, TR, BR, BL] = TRAP;
   const cA1 = cut(P.top, P.K, 11), cA2 = cut(P.K, P.J, 12), cB = cut(P.K, P.right, 13),
         cC = cut(P.J, P.left, 14), cD = cut(P.J, P.bottom, 15);
@@ -367,6 +370,71 @@ function makePieces() {
     join(cB, [P.right, BR, P.bottom], rev(cD), rev(cA2)), // 3 lower-right
     join(cD, [P.bottom, BL, P.left], rev(cC)),          // 4 bottom
   ];
+}
+// ---- The 7-piece cut (2026-12-05, Eli's 7-piece sketches, 700×700 px; the first was Design/sketches/seven-piece-cuts.png) ----
+// Seven curved cracks run out from the circle to the logo's edge. Traced from the sketch, in its pixels, circle end first.
+const SKETCH7 = [ // Eli's second 7-piece sketch (2026-12-05, Design/sketches/seven-piece-cuts-v2.png)
+  [[273, 335], [267, 330], [260, 325], [254, 320], [248, 315], [241, 309], [235, 305], [232, 304]], // upper-left
+  [[363, 284], [361, 276], [359, 268], [355, 260], [352, 251], [348, 244], [344, 235], [340, 228], [334, 220], [328, 213], [321, 206], [314, 199], [307, 193], [300, 186], [293, 180], [289, 178]], // top-left curve
+  [[387, 292], [389, 284], [390, 276], [391, 268], [393, 260], [394, 252], [396, 244], [397, 236], [399, 228], [400, 220], [402, 212], [403, 204], [404, 196], [406, 188], [407, 180], [408, 177]], // top, straight
+  [[432, 365], [439, 360], [447, 355], [454, 349], [461, 342], [467, 333], [472, 325]], // right
+  [[398, 432], [400, 440], [403, 448], [406, 455], [410, 462], [415, 468], [421, 474], [427, 480], [434, 485], [441, 489], [449, 494], [457, 498], [465, 501], [474, 504], [483, 506], [492, 509], [501, 511], [510, 512], [514, 513]], // lower-right
+  [[341, 447], [341, 455], [342, 464], [343, 472], [344, 480], [344, 488], [345, 496], [346, 504], [347, 511], [347, 520], [348, 522]], // bottom
+  [[297, 429], [293, 436], [289, 443], [283, 448], [277, 453], [270, 458], [263, 462], [255, 466], [247, 470], [239, 473], [230, 475], [220, 476], [212, 477], [203, 479], [194, 480]], // lower-left
+];
+// sketch px → logo units: the sketch's trapezoid (top y 174.5, bottom 524.5, sides 260.5→175.5 and 438.5→523.5) onto TRAP
+function u7(x, y) {
+  const t = (y - 174.5) / 350, l = 260.5 - 85 * t, r = 438.5 + 85 * t, f = (x - l) / (r - l), [TL, TR, BR, BL] = TRAP;
+  const lx = TL.x + (BL.x - TL.x) * t, rx = TR.x + (BR.x - TR.x) * t;
+  return { x: lx + (rx - lx) * f, y: TL.y + (BL.y - TL.y) * t };
+}
+function trapPos(q) { // where a point on the logo's edge sits, going clockwise from the top-left corner: edge number + share along it (0..4)
+  let best = 0, bd = Infinity;
+  for (let e = 0; e < 4; e++) {
+    const a = TRAP[e], b = TRAP[(e + 1) % 4], dx = b.x - a.x, dy = b.y - a.y;
+    const t = Math.min(Math.max(((q.x - a.x) * dx + (q.y - a.y) * dy) / (dx * dx + dy * dy), 0), 1), d = Math.hypot(q.x - a.x - dx * t, q.y - a.y - dy * t);
+    if (d < bd) { bd = d; best = e + t; }
+  }
+  return best;
+}
+function sketchCut(px, seed) { // a traced crack: from the circle to the logo's edge, smoothed, with the same hand-drawn wobble as the 4-piece cuts
+  const q = px.map(([x, y]) => u7(x, y)), c = CIRCLE.c, f = q[0], a0 = Math.atan2(f.y - c.y, f.x - c.x), rr = CIRCLE.r * 1.0005;
+  q.unshift({ x: c.x + rr * Math.cos(a0), y: c.y + rr * Math.sin(a0) }); // starts on the circle, straight out from its center
+  const l = q[q.length - 1], m = q[q.length - 3], dl = Math.hypot(l.x - m.x, l.y - m.y), dx = (l.x - m.x) / dl, dy = (l.y - m.y) / dl;
+  let te = Infinity; // ...and carries on in its last direction to the logo's edge
+  for (let e = 0; e < 4; e++) {
+    const a = TRAP[e], b = TRAP[(e + 1) % 4], ex = b.x - a.x, ey = b.y - a.y, den = dx * ey - dy * ex; if (Math.abs(den) < 1e-9) continue;
+    const t = ((a.x - l.x) * ey - (a.y - l.y) * ex) / den, s = ((a.x - l.x) * dy - (a.y - l.y) * dx) / den;
+    if (t > -0.02 && s >= 0 && s <= 1 && t < te) te = t;
+  }
+  q.push({ x: l.x + dx * te, y: l.y + dy * te });
+  if (te < 0.004) q.splice(q.length - 2, 1); // the last traced point was already at the edge
+  const sm = []; // smooth: a Catmull-Rom curve through the traced points, a point every ~0.015 logo units
+  for (let i = 0; i + 1 < q.length; i++) {
+    const p0 = q[Math.max(i - 1, 0)], p1 = q[i], p2 = q[i + 1], p3 = q[Math.min(i + 2, q.length - 1)];
+    const n = Math.max(1, Math.round(Math.hypot(p2.x - p1.x, p2.y - p1.y) / 0.015));
+    for (let k = 0; k < n; k++) {
+      const t = k / n, t2 = t * t, t3 = t2 * t, w = (a, b, cc, d) => 0.5 * (2 * b + (-a + cc) * t + (2 * a - 5 * b + 4 * cc - d) * t2 + (-a + 3 * b - 3 * cc + d) * t3);
+      sm.push({ x: w(p0.x, p1.x, p2.x, p3.x), y: w(p0.y, p1.y, p2.y, p3.y) });
+    }
+  }
+  sm.push(q[q.length - 1]);
+  const rand = rng(seed), cum = [0]; for (let i = 1; i < sm.length; i++) cum.push(cum[i - 1] + Math.hypot(sm[i].x - sm[i - 1].x, sm[i].y - sm[i - 1].y));
+  const len = cum[cum.length - 1], waves = [[1, 4.0], [2.3, 1.8], [5.1, 0.9], [11.7, 0.5]].map(([fr, amp]) => ({ fr, amp, ph: rand() * 6.283 }));
+  return sm.map((p, i) => {
+    const a = sm[Math.max(i - 1, 0)], b = sm[Math.min(i + 1, sm.length - 1)], L = Math.hypot(b.x - a.x, b.y - a.y) || 1, t = cum[i] / len;
+    let off = waves.reduce((s, w) => s + w.amp * Math.sin(w.fr * len * 2 * Math.PI * t + w.ph), 0) + (rand() - 0.5) * 0.8;
+    off *= Math.sin(Math.PI * t) * CONFIG.cutWobble / SK.unit; // pinned at both ends, so it still starts on the circle and ends on the edge
+    return { x: p.x - (b.y - a.y) / L * off, y: p.y + (b.x - a.x) / L * off };
+  });
+}
+function makePieces7() { // piece i lies between crack i and the next one clockwise: 1 top-left, 2 top (the wedge between the curve and the straight crack), 3 top-right, 4 right, 5 bottom-right, 6 bottom-left, 7 left
+  CUTS = SKETCH7.map((px, i) => sketchCut(px, 21 + i));
+  return CUTS.map((a, i) => {
+    const b = CUTS[(i + 1) % CUTS.length], sa = trapPos(a[a.length - 1]); let sb = trapPos(b[b.length - 1]); if (sb < sa) sb += 4;
+    const corners = []; for (let k = Math.floor(sa) + 1; k < sb; k++) corners.push(TRAP[k % 4]);
+    return join([CIRCLE.c], a, corners, rev(b)); // (the wedge from the circle's center; the circle is taken out of it after)
+  });
 }
 // A piece's true shape: its polygon with the circle taken out, as one outline that follows the curve
 // (like a puzzle block that wraps around the circle). Returns points and arcs, in logo units.
@@ -450,12 +518,20 @@ const AUDIO = {
     stitch: 'event:/zip_end',  // the last piece goes in and the cracks stitch together (2026-12-04, Eli)
     ending: 'event:/ending fade', // the ending layer: in for the final layer's last 4 bars, then fades out over 8 (2026-12-04, Eli)
     layer5: 'event:/final layer', // the final layer: when the logo zips up, from its top with the loops back at bar 1; plays once (2026-12-04, Eli)
-    layer1: 'event:/top left',        // top-left piece's loop (piece 1)
-    layer2: 'event:/top right',       // top-right piece's loop (piece 2)
-    layer3: 'event:/BottomRightLoop', // lower-right piece's loop (piece 3)
-    layer4: 'event:/BottomLeftLoop',  // bottom piece's loop (piece 4)
+    layer1: 'event:/top left',        // 4-piece cut: top-left piece's loop (piece 1)
+    layer2: 'event:/top right',       // 4-piece cut: top-right piece's loop (piece 2)
+    layer3: 'event:/BottomRightLoop', // 4-piece cut: lower-right piece's loop (piece 3)
+    layer4: 'event:/BottomLeftLoop',  // 4-piece cut: bottom piece's loop (piece 4)
+    mini1: 'event:/minilayer1', // 7-piece cut (2026-12-05, Eli): piece 1, top-left
+    mini2: 'event:/minilayer2', // piece 2, top (the wedge)
+    mini3: 'event:/minilayer3', // piece 3, top-right
+    mini4: 'event:/minilayer4', // piece 4, right
+    mini5: 'event:/minilayer5', // piece 5, bottom-right
+    mini6: 'event:/minilayer6', // piece 6, bottom-left
+    mini7: 'event:/minilayer7', // piece 7, left
   },
-  layers: { 0: 'layer1', 1: 'layer2', 2: 'layer3', 3: 'layer4' },
+  layers4: { 0: 'layer1', 1: 'layer2', 2: 'layer3', 3: 'layer4' },
+  layers7: { 0: 'mini1', 1: 'mini2', 2: 'mini3', 3: 'mini4', 4: 'mini5', 5: 'mini6', 6: 'mini7' },
   // All four loops start together, silent, at the explosion, so they stay in sync. Grabbing a piece fades its layer in;
   // letting go outside its spot fades it out. A clicked-in piece's layer keeps playing.
   layerFadeInMs: 100,
@@ -465,9 +541,9 @@ const AUDIO = {
   endingOutBars: 8,        // ...then, once everything else stops, fades out over this many bars (2026-12-04, Eli)
   finalRepeatPast: 0.5,   // the last piece goes in later than this far through the loop: the final layer plays to the end AND once more, whole (2026-12-05, Eli)
   endingLeadMs: 25,        // start the ending fade (and stop the final layer) this much early, to land on the beat
-  layer5Id: 4,             // the fifth layer's slot alongside the four piece loops
+  layer5Id: 99,            // the final layer's slot alongside the piece loops (those use the piece numbers 0, 1, 2...: this stays clear of them)
   layerFadeOutMs: 300,     // piece index → its looping layer. Plays while held; keeps playing if it's clicked in when let go
-  downbeatLayer: 2,  // the bass loop (BottomRightLoop, lower-right piece): a ghost on the 1 of every measure, whatever the audio level. null = off
+  downbeatLayer: 0,  // minilayer1 (top-left piece, the bass-heavy one): a ghost on the 1 of every measure, whatever the audio level (piece number from 0; 2026-12-05, Eli). The 4-piece cut used 2, its bass loop. null = off
   bufferSize: 1024, // samples per block (2 blocks). 512 ≈ 21 ms delay, 1024 ≈ 43 ms, 2048 ≈ 85 ms. (Was 512: busy frames, like the explosion, could run past it and the sound buzzed. 2026-12-04, Eli)
   clatterQuiet: 0.35,      // clatter volume for the softest hit (the hardest is full), so soft taps sit back
   clatterFullSpeed: 3,     // ...full volume from a hit this hard (m/s)
@@ -475,6 +551,7 @@ const AUDIO = {
   scrapeSmooth: 0.35,      // how quickly Speed follows the slide each frame (1 = instantly)
   status: 'loading…', system: null, desc: {},
 };
+AUDIO.layers = CONFIG.cutSet === 4 ? AUDIO.layers4 : AUDIO.layers7; // piece number → its loop
 // iPhone (2026-12-04, Eli: plays only with the ringer on): ask for "playback" audio, like a music app, so the silent switch
 // doesn't mute it (iOS 17 and later; older iPhones ignore this). Must be set before the audio starts.
 try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
@@ -584,10 +661,15 @@ function finalStop() { // all five (the loops and the final layer) just stop, to
 }
 function layer5Update(now) {
   if (finalRun && !finalRun.done) {
-    const pos = timelinePos(finalRun.inst);
+    let pos = timelinePos(finalRun.inst);
+    // just started: FMOD says 0 for a moment before it jumps to where the loops are. Read as a loop back to the top, that 0 used up the
+    // extra pass when the last piece went in near the loop's end, and everything ended a few seconds later (2026-12-05, Eli). Wait for the jump.
+    if (pos !== null && !finalRun.synced) {
+      if (Math.abs(pos - finalRun.startPos) < 2000 || now - finalRun.t0 > 1500) finalRun.synced = true; else pos = null;
+    }
     if (pos !== null) {
       const measure = AUDIO.beatsPerMeasure * 60000 / AUDIO.bpm, lead = AUDIO.endingLeadMs, len = finalRun.len;
-      const wrapped = pos < finalRun.lastPos - 1000 && finalRun.lastPos > len - 2 * measure; // looped back to its top (the final layer loops in FMOD; only counts from near its end)
+      const wrapped = pos < finalRun.lastPos - 1000 && finalRun.lastPos > len - 2 * measure && pos < 2 * measure; // looped back to its top (the final layer loops in FMOD; only counts from near its end, to near its top)
       // came in more than halfway through: the first time round runs out and it plays once more, whole (2026-12-05, Eli)
       if (wrapped && finalRun.pass < finalRun.passes) { finalRun.pass++; finalRun.lastPos = pos; return; }
       const lastPass = finalRun.pass >= finalRun.passes;
@@ -614,7 +696,7 @@ function layer5Update(now) {
   const o = {}; let len = null; try { const r = d.getLength(o); len = typeof r === 'number' ? r : o.val; } catch (e) {}
   const id = AUDIO.layer5Id; layerInst[id] = inst; layerVol[id] = 0; layerWant[id] = 1; layerFadeIn[id] = AUDIO.layer5FadeInMs; // the pulse and ghosts follow it
   const passes = len && startPos > len * AUDIO.finalRepeatPast ? 2 : 1; // more than halfway through: once more, whole
-  finalRun = len ? { inst, len, startPos, lastPos: startPos, ending: false, done: false, pass: 1, passes } : null;
+  finalRun = len ? { inst, len, startPos, lastPos: startPos, ending: false, done: false, pass: 1, passes, t0: now, synced: !(startPos > 0) } : null;
   layer5Start = now;
   finalGrowMs = len ? Math.max(len - startPos + (passes - 1) * len, 1000) : 30000; // the logo grows over all of it (if its length can't be read: half a minute)
 }
@@ -817,8 +899,17 @@ let drag = null;
 let lastNow = 0;
 let flight3d = false; // the explosion is playing in 3D
 
+function shapeCenter(poly) { // the middle of the piece itself (the circle taken out): its center of turning
+  const pts = [];
+  for (const q of shapeOutline(poly)) {
+    if (!q.arc) { pts.push(q); continue; }
+    let sw = q.a2 - q.a1; if (q.ccw) { while (sw > 0) sw -= 2 * Math.PI; } else { while (sw < 0) sw += 2 * Math.PI; }
+    for (let i = 1; i < 12; i++) { const a = q.a1 + sw * i / 12; pts.push({ x: CIRCLE.c.x + CIRCLE.r * Math.cos(a), y: CIRCLE.c.y + CIRCLE.r * Math.sin(a) }); }
+  }
+  return { c: centroid(pts), pts };
+}
 const pieces = makePieces().map((poly, i) => {
-  const c = centroid(poly);
+  const { c, pts } = shapeCenter(poly);
   return {
     id: i,
     local: poly.map(p => ({ x: p.x - c.x, y: p.y - c.y })), // shape around its own center, logo units
@@ -829,9 +920,9 @@ const pieces = makePieces().map((poly, i) => {
     angle: 0, startAngle: 0, startDist: 1,
     placed: false, path: null, bound: 0,
     clicked: false, armed: true, goal: null, // click into place; goal = where the pointer is pulling it
+    bound: Math.max(...pts.map(q => Math.hypot(q.x - c.x, q.y - c.y))), // furthest point of the piece from its center
   };
 });
-pieces.forEach(p => p.bound = Math.max(...p.local.map(q => Math.hypot(q.x, q.y))));
 
 function scaled(px) { return px * (2 * R / CONFIG.thresholdRefDiameter) / R; } // ref px -> logo units
 function blackThreshold() { return scaled(CONFIG.blackThresholdPx); }
@@ -1225,6 +1316,10 @@ function fragsDraw(dt, look) {
 // ---- Light running along the seams as the logo stitches: starts at the center junction and runs out to the edges ----
 let seamStart = null, SEAMS = null;
 function makeSeams() {
+  if (CONFIG.cutSet !== 4) { // the 7 cracks: each runs out from the circle, all at once
+    const s = pts => { const cum = [0]; for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y)); return { pts, cum, len: cum[cum.length - 1], delay: 0 }; };
+    SEAMS = CUTS.map(s); return;
+  }
   const [cA1, cA2, cB, cC, cD] = CUTS, len = pts => pts.reduce((s, q, i) => i ? s + Math.hypot(q.x - pts[i - 1].x, q.y - pts[i - 1].y) : 0, 0);
   const s = (pts, delay) => { const cum = [0]; for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y)); return { pts, cum, len: cum[cum.length - 1], delay }; };
   const toK = len(cA2); // the lights from the junction reach the upper junction after this far, then carry on up and right
