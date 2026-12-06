@@ -51,7 +51,13 @@
 
 // ---- Tunable values (all sizes are relative to the logo, so any screen behaves the same) ----
 const CONFIG = {
-  logoRadiusOfScreen: 0.16,   // logo radius as a fraction of the smaller screen side
+  logoRadiusOfScreen: 0.19,   // logo radius as a fraction of the smaller screen side (was 0.16; a bit bigger, 2026-12-05, Eli)
+  // Phones (2026-12-05, Eli: optimize for mobile)
+  phoneMaxSide: 700,          // a screen whose smaller side is under this (px) counts as a phone...
+  logoRadiusPhone: 0.27,      // ...and its logo is this big instead (about 1.7×), so the pieces are big enough for a finger; the pieces scatter into the space above and below
+  touchLiftPx: 55,            // dragging by touch: the piece floats this far above the fingertip, so the finger doesn't hide it or its spot
+  touchGrabPx: 16,            // a touch this close outside a piece still grabs it
+  touchClickInScale: 1.4,     // by touch, the click-in distance is this much more forgiving
   blackThresholdPx: 3,        // STRICT: within this of its slot, a piece turns fully black
   closeThresholdPx: 35,       // GENEROUS: within this, a piece counts as close enough; all close = click together
   thresholdRefDiameter: 400,  // both measured on a logo this many px wide, then scaled
@@ -927,6 +933,8 @@ const pieces = makePieces().map((poly, i) => {
 function scaled(px) { return px * (2 * R / CONFIG.thresholdRefDiameter) / R; } // ref px -> logo units
 function blackThreshold() { return scaled(CONFIG.blackThresholdPx); }
 function closeThreshold() { return scaled(CONFIG.closeThresholdPx); }
+let touchInput = false; // the last press was a finger (not a mouse or pen)
+function clickInDist() { return scaled(CONFIG.clickInPx) * (touchInput ? CONFIG.touchClickInScale : 1); } // drag within this of its spot → clicks in
 function distToSlot(p) { return Math.hypot(p.pos.x - p.slot.x, p.pos.y - p.slot.y); }
 function toScreen(pt) { return { x: C.x + pt.x * R, y: C.y + pt.y * R }; }
 function toLogo(x, y) { return { x: (x - C.x) / R, y: (y - C.y) / R }; }
@@ -935,7 +943,8 @@ function resize() {
   dpr = window.devicePixelRatio || 1;
   W = window.innerWidth; H = window.innerHeight;
   canvas.width = W * dpr; canvas.height = H * dpr; topCanvas.width = W * dpr; topCanvas.height = H * dpr;
-  R = Math.min(W, H) * CONFIG.logoRadiusOfScreen;
+  R = Math.min(W, H) * (Math.min(W, H) < CONFIG.phoneMaxSide ? CONFIG.logoRadiusPhone : CONFIG.logoRadiusOfScreen);
+  R = Math.min(R, Math.max(W, H) * 0.2); // (never so big there's no room left to scatter the pieces)
   C = { x: W / 2, y: H / 2 };
   // the complete logo as one shape (no fracture lines), used before the explosion and once it clicks together
   logoPath = new Path2D();
@@ -1510,7 +1519,7 @@ function draw(now) {
         // knocked, tumbled or left near its own spot, partly sunk into the logo or with most of it over its slot, roughly lined up, nothing in the way:
         // it's pulled in the moment that's true (not waiting for anything to settle or be let go), with a clatter, then the thunk (2026-12-04, Eli)
         const Tk = CONFIG.blockThick * R, an = Math.atan2(Math.sin(a), Math.cos(a));
-        if (dp.z < Tk * 0.6 && dp.up > 0.8 && distToSlot(p) <= scaled(CONFIG.clickInPx) * CONFIG.fallInReach && Math.abs(an) <= CONFIG.fallInMaxDeg * Math.PI / 180
+        if (dp.z < Tk * 0.6 && dp.up > 0.8 && distToSlot(p) <= clickInDist() * CONFIG.fallInReach && Math.abs(an) <= CONFIG.fallInMaxDeg * Math.PI / 180
             && (dp.z < Tk * 0.4 || slotOverlap(p) >= CONFIG.fallInOverlap) && !slotBlocked(p)) {
           Scene3D.seat?.(p, CONFIG.fallInPullMs);
           p.clicked = true; p.armed = false; p.pos = { ...p.slot }; p.angle = 0; p.goal = { ...p.slot }; p.vel = null; layerStart(p); checkPlaced(p);
@@ -1535,8 +1544,8 @@ function draw(now) {
           p.pos = { x: p.pos.x + mx, y: p.pos.y + my };
         }
         // clicks in when the piece itself (not the pointer) reaches its spot, even while coasting after release
-        if (!p.clicked && distToSlot(p) > scaled(CONFIG.clickInPx)) p.armed = true; // must leave the spot before it can click in again
-        if (!p.clicked && p.armed && distToSlot(p) <= scaled(CONFIG.clickInPx) && !slotBlocked(p)) { // (not while another piece is in the way)
+        if (!p.clicked && distToSlot(p) > clickInDist()) p.armed = true; // must leave the spot before it can click in again
+        if (!p.clicked && p.armed && distToSlot(p) <= clickInDist() && !slotBlocked(p)) { // (not while another piece is in the way)
           p.clicked = true;
           if (held) playOneShot('clickIn'); // still held: it clicks into place over its spot, floating; it drops in when let go (2026-12-04, Eli)
           else { playOneShot('dropIn'); shakeScreen(CONFIG.shakeClickInPx, CONFIG.shakeClickInMs); }
@@ -1678,20 +1687,21 @@ function draw(now) {
 }
 
 // ---- Input ----
-function pieceAt(x, y) {
-  const order = [...pieces].reverse();
-  for (const p of order) {
-    const s = toScreen(p.pos), dx = x - s.x, dy = y - s.y;
-    const c = Math.cos(-p.angle), sn = Math.sin(-p.angle);
-    const lx = dx * c - dy * sn, ly = dx * sn + dy * c;
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    if (ctx.isPointInPath(p.shape, lx, ly)) return p;
-  }
-  return null;
+function pieceAt(x, y, tol = 0) { // tol (px): also a press just outside a piece's edge (for fingers)
+  const order = [...pieces].reverse(), local = p => {
+    const s = toScreen(p.pos), dx = x - s.x, dy = y - s.y, c = Math.cos(-p.angle), sn = Math.sin(-p.angle);
+    return [dx * c - dy * sn, dx * sn + dy * c];
+  };
+  ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0);
+  let hit = order.find(p => ctx.isPointInPath(p.shape, ...local(p)));
+  if (!hit && tol > 0) { ctx.lineWidth = 2 * tol; hit = order.find(p => ctx.isPointInStroke(p.shape, ...local(p))); } // the top-most one near enough
+  ctx.restore();
+  return hit || null;
 }
 
 canvas.addEventListener('pointerdown', e => {
   if (!pageReady) return; // still loading (the cover's up): nothing to click yet
+  touchInput = e.pointerType === 'touch';
   if (phase === 'intro') {
     const L = toLogo(e.clientX, e.clientY);
     if (outlineContains(L.x, L.y)) { phase = 'cracking'; crackStart = performance.now(); crackSoundOn = false; shakeScreen(CONFIG.shakeCrackPx, CONFIG.shakeCrackMs); crackSoundTry(); const iv = setInterval(() => { crackSoundTry(); if (crackSoundOn || phase !== 'cracking') clearInterval(iv); }, 4); setTimeout(() => clearInterval(iv), 2000); } // first click: the cracks open right away, and it vibrates (the sound joins as soon as it can: see draw)
@@ -1704,7 +1714,7 @@ canvas.addEventListener('pointerdown', e => {
   }
   if (phase === 'done') { restart(); return; }
   if (phase === 'exploding' && flight3d) { // a piece that has landed can be grabbed while others are still in the air; they carry on in the live physics
-    const q = pointer(e), hit = pieceAt(q.x, q.y), el = performance.now() - phaseStart;
+    const q = pointer(e), hit = pieceAt(q.x, q.y, touchInput ? CONFIG.touchGrabPx : 0), el = performance.now() - phaseStart;
     if (!hit || !Scene3D.landed(hit, el)) return;
     Scene3D.takeOver(el);
     pieces.forEach(r => { r.prevPos = null; r.sc = 1; r.air = 0; r.presses = null; r.goal = { ...r.pos }; });
@@ -1713,10 +1723,10 @@ canvas.addEventListener('pointerdown', e => {
   if (phase !== 'play') return;
   if (!locked()) startLock(e); // lock was lost (Esc): take it back on the next click
   const pt = pointer(e);
-  const p = pieceAt(pt.x, pt.y);
+  const p = pieceAt(pt.x, pt.y, touchInput ? CONFIG.touchGrabPx : 0);
   if (!p) return;
   const L = toLogo(pt.x, pt.y);
-  drag = { piece: p, off: { x: p.pos.x - L.x, y: p.pos.y - L.y }, id: e.pointerId };
+  drag = { piece: p, off: { x: p.pos.x - L.x, y: p.pos.y - L.y }, id: e.pointerId, lift: touchInput ? CONFIG.touchLiftPx : 0 }; // (by touch: the piece glides up above the finger once it moves)
   p.slideOff = null; p.wrongAt = 0; p.checkWrong = false; if (use3D()) Scene3D.pickedUp?.(p); // anything leaning on the others falls again
   playOneShot('pickUp');
   layerStart(p);
@@ -1741,7 +1751,7 @@ canvas.addEventListener('pointermove', e => {
   }
   const pt = pointer(e);
   if (drag && e.pointerId === drag.id) {
-    const p = drag.piece, L = toLogo(pt.x, pt.y);
+    const p = drag.piece, L = toLogo(pt.x, pt.y - drag.lift);
     const raw = { x: L.x + drag.off.x, y: L.y + drag.off.y }; // where the pointer would put it
     const d = Math.hypot(raw.x - p.slot.x, raw.y - p.slot.y);
     if (p.clicked && d > scaled(CONFIG.clickOutPx)) { p.clicked = false; p.armed = false; playOneShot('clickOut'); } // pulled past its spot
