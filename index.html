@@ -59,7 +59,7 @@ const CONFIG = {
   // Phones (2026-12-05, Eli: optimize for mobile)
   phoneMaxSide: 700,          // a screen whose smaller side is under this (px) counts as a phone...
   logoRadiusPhone: 0.27,      // ...and its logo is this big instead (about 1.7×), so the pieces are big enough for a finger; the pieces scatter into the space above and below
-  touchLiftPx: 55,            // dragging by touch: the piece floats this far above the fingertip, so the finger doesn't hide it or its spot
+  touchLiftPx: 70,            // dragging by touch: the piece floats this far above the fingertip, so the finger doesn't hide it or its spot (was 55: a little higher, 2026-12-07, Eli)
   touchLiftMs: 800,           // ...floating up there slowly over this long after it's picked up, instead of jumping (2026-12-07, Eli)
   touchGrabPx: 16,            // a touch this close outside a piece still grabs it
   touchClickInScale: 1.4,     // by touch, the click-in distance is this much more forgiving
@@ -1127,6 +1127,10 @@ function resize() {
   dpr = window.devicePixelRatio || 1;
   W = window.innerWidth; H = window.innerHeight;
   canvas.width = W * dpr; canvas.height = H * dpr; topCanvas.width = W * dpr; topCanvas.height = H * dpr;
+  // shown at exactly the size they're drawn at, like the 3D layer. (They were 100vw x 100vh in the CSS: on an iPhone, 100vh is the height
+  // with Safari's address bar hidden, taller than the screen while it shows, so this layer was stretched and its purple echoes, ripples
+  // and rings sat well below the 3D pieces. 2026-12-07, Eli: "on the computer it looks good ... make sure it's correct for mobile")
+  for (const cv of [canvas, topCanvas]) { cv.style.width = W + 'px'; cv.style.height = H + 'px'; }
   R = Math.min(W, H) * (Math.min(W, H) < CONFIG.phoneMaxSide ? CONFIG.logoRadiusPhone : CONFIG.logoRadiusOfScreen);
   R = Math.min(R, Math.max(W, H) * 0.2); // (never so big there's no room left to scatter the pieces)
   C = { x: W / 2, y: H / 2 };
@@ -2007,7 +2011,7 @@ canvas.addEventListener('pointerdown', e => {
   const p = pieceAt(pt.x, pt.y, touchInput ? CONFIG.touchGrabPx : 0);
   if (!p) return;
   const L = toLogo(pt.x, pt.y);
-  drag = { piece: p, off: { x: p.pos.x - L.x, y: p.pos.y - L.y }, id: e.pointerId, lift: 0, liftMax: touchInput ? CONFIG.touchLiftPx : 0, t0: null, pt }; // (by touch: once the finger moves, the piece floats up above it over touchLiftMs, carrying on even if the finger stops)
+  drag = { piece: p, off: { x: p.pos.x - L.x, y: p.pos.y - L.y }, id: e.pointerId, lift: 0, liftMax: touchInput ? CONFIG.touchLiftPx : 0, t0: p.clicked ? null : performance.now(), pt }; // (by touch: from the moment it's pressed, the piece floats up above the finger over touchLiftMs, even if the finger stays still. 2026-12-07, Eli: "it should start moving right when you immediately click it". One sitting in its spot waits for the finger to move, so a tap doesn't lift it out)
   p.slideOff = null; p.wrongAt = 0; p.checkWrong = false; p.wrongPending = false; if (use3D()) Scene3D.pickedUp?.(p); // anything leaning on the others falls again
   playOneShot('pickUp');
   layerStart(p);
@@ -2044,7 +2048,7 @@ canvas.addEventListener('pointermove', e => {
 function dragGoal() {
   if (!drag || !drag.pt || drag.t0 === null) return;
   const u = drag.liftMax ? Math.min((performance.now() - drag.t0) / CONFIG.touchLiftMs, 1) : 1;
-  drag.lift = drag.liftMax * (u < 0.5 ? 4 * u * u * u : 1 - Math.pow(2 - 2 * u, 3) / 2); // (eases in and out: starts gently, settles gently)
+  drag.lift = drag.liftMax * (1 - Math.pow(1 - u, 2)); // (moving from the first moment, settling gently)
   const p = drag.piece, pt = drag.pt, L = toLogo(pt.x, pt.y - drag.lift);
   const raw = { x: L.x + drag.off.x, y: L.y + drag.off.y }; // where the pointer would put it
   const d = Math.hypot(raw.x - p.slot.x, raw.y - p.slot.y);
