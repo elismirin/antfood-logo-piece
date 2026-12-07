@@ -468,8 +468,8 @@ function build() {
     const depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, alphaHash: true, alphaMap: alpha }); // faint blocks cast faint shadows
     const rim = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false }), shade = new THREE.ShadowMaterial({ transparent: true, depthWrite: false });
     const mk = pts => { const g = extrude(pts, T); g.translate(0, 0, -T / 2); const m = new THREE.Mesh(g, [top, side]); m.castShadow = true; m.receiveShadow = true; m.customDepthMaterial = depth; m.add(new THREE.Mesh(rimGeo(pts, T), rim)); m.add(topShadow(pts, [], T / 2, shade)); logoGroup.add(m); return m; }; // children: [rim, shadow layer]
-    const full = mk(outlinePoints(p));
-    return { full, inset: hw > 0 ? mk(insetPoints(p, hw)) : null, top, side, alpha, rim, shade, edges: new THREE.EdgesGeometry(full.geometry, 25), outerEdges: outerOnly(new THREE.EdgesGeometry(full.geometry, 25), p), a: 1 };
+    const full = mk(outlinePoints(p)), worn = (() => { try { const g = extrude(insetPoints(p, Math.max(hw, 0.5)), T); g.translate(0, 0, -T / 2); return g; } catch (e) { return full.geometry; } })(); // (if the chipped shape can't be made at this size, its ghosts use the plain block rather than the 3D failing altogether) // (worn: the piece's own chipped shape, for its ghosts: 2026-12-06, Eli)
+    return { full, worn, wornEdges: new THREE.EdgesGeometry(worn, 25), inset: hw > 0 ? mk(insetPoints(p, hw)) : null, top, side, alpha, rim, shade, edges: new THREE.EdgesGeometry(full.geometry, 25), outerEdges: outerOnly(new THREE.EdgesGeometry(full.geometry, 25), p), a: 1 };
   })(); }); // by piece id: picking a piece up moves it to the end of the list
   // for "is this block over the frame?": the frame's band, and points along the middle of its walls
   const lw = wallW(), mid = trapOut(lw / 2), line = [];
@@ -531,7 +531,7 @@ function syncGhosts(now, look, logoScale) {
     let o = ghost3d.get(g);
     if (!o) {
       const fill = new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false }), line = new THREE.LineBasicMaterial({ transparent: true, depthWrite: false }), group = new THREE.Group();
-      const add = (p, x, y, whole) => { const b = blocks[p.id], m = new THREE.Mesh(b.full.geometry, fill), l = new THREE.LineSegments(whole ? b.outerEdges : b.edges, line); m.position.set(x, y, 0); l.position.set(x, y, 0); group.add(m, l); };
+      const add = (p, x, y, whole) => { const b = blocks[p.id], m = new THREE.Mesh(whole ? b.full.geometry : b.worn, fill), l = new THREE.LineSegments(whole ? b.outerEdges : b.wornEdges, line); m.position.set(x, y, 0); l.position.set(x, y, 0); group.add(m, l); }; // a piece's ghost: its worn corners (2026-12-06, Eli: "Echos that come off of the pieces have sharp corners still")
       if (g.piece) add(g.piece, 0, 0); else pieces.forEach(p => { const s = toScreen(p.slot); add(p, s.x - C.x, -(s.y - C.y), true); });
       ghostRoot.add(group); o = { group, fill, line }; ghost3d.set(g, o);
     }
@@ -774,23 +774,38 @@ function liveBuild(p) { // a fresh world from where everything is now, with p ju
       const o = new CANNON.Body({ mass: 0, material: bm }); addShapes(o, q); meshPose(b.full, o); world.addBody(o); return;
     }
     const body = newBlock(bm); addShapes(body, q); meshPose(b.full, body);
-    const r = riding.has(q);
-    // only what lies on the piece in hand touches it; it floats over everything else
-    if (!r) body.collisionFilterMask = ~32;
+    const r = riding.has(q), stand = !r && standing(b.full); // standing on its edge: as tall as the piece in hand, so it can be knocked over by it (2026-12-07, Eli)
+    // only what lies on the piece in hand touches it (and what's standing up); it floats over everything else
+    if (!r && !stand) body.collisionFilterMask = ~32;
     world.addBody(body);
     const thrown = !!b.flyV;
     if (b.flyV) { body.velocity.copy(b.flyV.v); body.angularVelocity.copy(b.flyV.w); b.flyV = null; } // still flying from the explosion: it carries on
-    else if (!r) body.sleep();
-    b.drop = null; b.liveBody = body; b.liveOff = !r;
-    dyn.push({ p: q, body, lastHit: -1e9, lastTouch: 0, off: !r, thrown, loud: thrown }); // thrown: no speed cap until it has slowed on its own; loud: its first landing is a full throw clatter
+    else if (!r && !stand) body.sleep();
+    b.drop = null; b.liveBody = body; b.liveOff = !r && !stand;
+    dyn.push({ p: q, body, lastHit: -1e9, lastTouch: 0, off: !r && !stand, stand, thrown, loud: thrown, rider: r }); // thrown: no speed cap until it has slowed on its own; loud: its first landing is a full throw clatter
   });
   const hb = new CANNON.Body({ mass: 0, type: CANNON.Body.KINEMATIC, material: bm, collisionFilterGroup: 32 });
   addShapes(hb, p); meshPose(blocks[p.id].full, hb); world.addBody(hb);
   live = { world, bm, held: { p, body: hb }, dyn, last: performance.now(), t: 0 };
 }
-function stackGain(hit) { // a knock's loudness: gentle ones barely there, hard ones up to stackClatterVolume (vs the throw)
-  const k = Math.min(Math.max((hit - CONFIG.stackClatterMinSpeed) / (CONFIG.stackClatterFullSpeed - CONFIG.stackClatterMinSpeed), 0), 1);
-  return CONFIG.stackClatterVolume * k * k;
+// a piece coming down: flat on a face, the face thud with a clatter blended in; on a corner or an edge, the clatter
+// (2026-12-07, Eli: "blend the face thud with a clatter if possible, and play a clatter sound only like when there's an impact of a piece being dropped onto its corner")
+function landSound(kind, speed, gain) {
+  window.clatterHit?.(kind, speed, 0, gain);
+  if (kind === 0 && CONFIG.faceBlendClatter) window.clatterHit?.(CONFIG.faceBlendContact ?? 2, speed, 0, gain * CONFIG.faceBlendClatter);
+}
+// a piece lying on the one in hand as it's pulled along or out from under it: it scrapes, faster the faster it's pulled (in the units slideOnBlocks
+// gives, so scrapeStackFullSpeed is a pull of scrapePullFullSpeed). 2026-12-07, Eli: "when there's a slow pull or even a fast pull, that should be a scrape"
+function pullOn(d) {
+  d.pulled = false; if (!live.held || !(live.handSpeed > AUDIO.scrapePullMinSpeed)) return 0;
+  const hb = live.held.body; // a piece that was on it when picked up (until it lands somewhere else: it often hops off the lift and slides down as it's pulled), or anything it's pushing
+  if (!(d.rider && !d.off) && !live.world.contacts.some(eq => eq.enabled && ((eq.bi === d.body && eq.bj === hb) || (eq.bj === d.body && eq.bi === hb)))) return 0;
+  d.pulled = true;
+  return Math.max(live.handSpeed * AUDIO.scrapeStackFullSpeed / AUDIO.scrapePullFullSpeed, AUDIO.scrapeMinSpeed * 1.01); // (even a slow pull you can see)
+}
+function stackGain(hit) { // a knock's loudness: gentle ones soft (never silent: stackClatterFloor), hard ones up to stackClatterVolume (vs the throw)
+  const k = Math.min(Math.max((hit - CONFIG.stackClatterMinSpeed) / (CONFIG.stackClatterFullSpeed - CONFIG.stackClatterMinSpeed), 0), 1), f = CONFIG.stackClatterFloor || 0;
+  return CONFIG.stackClatterVolume * (f + (1 - f) * k * k);
 }
 function capSpeed(b, v, w, all) { // how fast it can go: across (or, all: in any direction) and spinning
   const hs = all ? b.velocity.length() : Math.hypot(b.velocity.x, b.velocity.y);
@@ -806,6 +821,7 @@ function liveStep() {
     const hb = live.held.body, m = blocks[live.held.p.id].full;
     const vo = live.held.p.vibOff, nx = (m.position.x - (vo ? vo.x : 0)) / S, ny = (m.position.y + (vo ? vo.y : 0)) / S, nz = m.position.z / S; // (without its music buzz)
     hb.velocity.set((nx - hb.position.x) / dt, (ny - hb.position.y) / dt, (nz - hb.position.z) / dt);
+    { const raw = Math.hypot(hb.velocity.x, hb.velocity.y); live.handSpeed = (live.handSpeed || 0) + (raw - (live.handSpeed || 0)) * Math.min(1, dt / 0.12); } // how fast it's really being pulled (before the cap below, smoothed over ~0.1 s): the scrape's Speed for pieces on it
     const qn = new CANNON.Quaternion(m.quaternion.x, m.quaternion.y, m.quaternion.z, m.quaternion.w), dq = qn.mult(hb.quaternion.conjugate());
     if (dq.w < 0) { dq.x = -dq.x; dq.y = -dq.y; dq.z = -dq.z; dq.w = -dq.w; }
     const sh = Math.hypot(dq.x, dq.y, dq.z), k = sh > 1e-9 ? 2 * Math.atan2(sh, dq.w) / sh / dt : 0;
@@ -825,12 +841,24 @@ function liveStep() {
       if (d.thrown) { if (d.body.velocity.length() < CONFIG.liveMaxSpeed) d.thrown = false; else continue; } // (still flying from the explosion: its own speed)
       capSpeed(d.body, CONFIG.liveMaxSpeed, CONFIG.liveMaxSpin); if (d.body.velocity.z > CONFIG.liveMaxUp) d.body.velocity.z = CONFIG.liveMaxUp; // (nothing shoots upward)
     }
+    for (const d of live.dyn) d.slide = Math.max(i ? d.slide || 0 : 0, seenSlide(d, live.t - d.lastHit > AUDIO.scrapeLandSkipMs ? ((pl => pl > 0 ? pl : slideOnBlocks(live.world.contacts, d.body, live.bm))(pullOn(d))) : 0, dt / n * 1000, d.pulled ? live.handSpeed : 0)); // sliding on or off another piece this frame (the scrape), but not just after a knock (that's the clatter), and only a slide you can see
     for (const d of live.dyn) { // knocks and landings (on the ground, another piece, into the logo): how suddenly it was stopped, as it touches something
       // (the contact's own speed is read after the engine has already stopped it, so landings mostly went unheard. 2026-12-04, Eli)
-      if (!live.world.contacts.some(eq => (eq.bi === d.body || eq.bj === d.body) && eq.enabled)) continue;
+      if (tipped(d.body, CONFIG.knockedThudTiltDeg)) d.tilted = true; // up on an edge: coming down flat from here is the face thud
+      if (d.body.sleepState === CANNON.Body.SLEEPING) { d.airFrom = null; continue; } // (asleep: lying still, not in the air)
+      if (!live.world.contacts.some(eq => (eq.bi === d.body || eq.bj === d.body) && eq.enabled)) { if (d.airFrom == null) d.airFrom = live.t; continue; }
       if (d.p.checkWrong) window.pieceTouched?.(d.p); // first touch after being let go: the page checks if it landed in a wrong spot (red flash)
-      const hit = d.body.velocity.vsub(d.pv).length();
-      if (hit > CONFIG.stackClatterMinSpeed && live.t - d.lastHit > CONFIG.stackClatterGapMs) { d.lastHit = live.t; window.clatterHit?.(contactKind(d.body, bodyVerts(d.body)), hit, 0, d.loud ? 1 : stackGain(hit)); d.loud = false; }
+      const hit = d.body.velocity.vsub(d.pv).length(), boost = d.dropped ? 1 : 10 ** ((CONFIG.knockedClatterDb || 0) / 20); // (pieces moved by others: louder. 2026-12-07, Eli)
+      // a landing (after a moment in the air) and the flop onto its face always make a sound, however soft (2026-12-07, Eli: "there should never be no thud or no clatter")
+      const landed = (d.airFrom != null && live.t - d.airFrom >= CONFIG.knockedLandAirMs) || (d.dropped && !d.landedOnce); d.airFrom = null; d.landedOnce = true; // (the one let go: its first touch is its landing)
+      const thud = d.tilted && !tipped(d.body, CONFIG.clatterFaceDeg); if (thud) d.tilted = false;
+      // only landings and the flop onto a face make a sound: the rattling as a piece is dragged along, pushed or pulled out from under is the
+      // scrape now, not a clatter each bump (2026-12-07, Eli: "When there's a slow pull or something like that happening, I don't want repeated clatter sounds")
+      if (landed && d.rider && live.held && !live.world.contacts.some(eq => eq.enabled && ((eq.bi === d.body && eq.bj === live.held.body) || (eq.bj === d.body && eq.bi === live.held.body)))) d.rider = false; // come down off the one in hand: no longer pulled along
+      if (!(landed || thud || d.loud) || live.t - d.lastHit < 60) continue;
+      d.lastHit = live.t; d.lastSound = thud ? 'thud' : 'land';
+      const kind = thud ? 0 : contactKind(d.body, bodyVerts(d.body)), g = d.loud ? 1 : stackGain(hit) * boost; d.loud = false;
+      landSound(kind, Math.max(hit, CONFIG.stackClatterMinSpeed), g);
     }
   }
   if (live.held) {
@@ -838,6 +866,7 @@ function liveStep() {
     const hb = live.held.body;
     for (const d of live.dyn) {
       if (d.off) continue;
+      if (d.stand) { if (tipped(d.body, 20)) continue; d.stand = false; d.lastTouch = live.t; } // standing: stays solid to the hand until it's been knocked flat
       if (live.world.contacts.some(eq => (eq.bi === d.body && eq.bj === hb) || (eq.bj === d.body && eq.bi === hb))) d.lastTouch = live.t;
       else if (live.t - d.lastTouch > 150 && d.body.position.z < hb.position.z) { d.off = true; d.body.collisionFilterMask &= ~32; blocks[d.p.id].liveOff = true; }
     }
@@ -872,7 +901,8 @@ function dropSim(p) {
   const v = p.sv || { x: 0, y: 0 }, k = CONFIG.dropCarry / S; let vx = v.x * k, vy = -v.y * k; const sp = Math.hypot(vx, vy); if (sp > CONFIG.dropMaxSpeed) { vx *= CONFIG.dropMaxSpeed / sp; vy *= CONFIG.dropMaxSpeed / sp; }
   body.velocity.set(vx, vy, 0); // a little of how it was moving
   world.addBody(body);
-  const frames = [], hits = [], max = Math.round(3 / STEP), verts = bodyVerts(body), vw = new CANNON.Vec3(), up = new CANNON.Vec3(), zUp = new CANNON.Vec3(0, 0, 1), { Tm } = units(); let lastHit = -99;
+  const frames = [], hits = [], slides = [], touch = [], max = Math.round(3 / STEP), verts = bodyVerts(body), vw = new CANNON.Vec3(), up = new CANNON.Vec3(), zUp = new CANNON.Vec3(0, 0, 1), { Tm } = units(); let lastHit = -99, lastAir = 0, landedOnce = false, wasTipped = false;
+  const airF = Math.round(CONFIG.knockedLandAirMs / FRAME_MS), tippedUp = b => tipped(b, CONFIG.knockedThudTiltDeg);
   const contact = () => { // how it's touching: flat on a face, along an edge, or on a corner (as in the throw)
     body.quaternion.vmult(zUp, up); if (Math.abs(up.z) > Math.cos(CONFIG.clatterFaceDeg * Math.PI / 180)) return 0;
     const zs = verts.map(v => body.quaternion.vmult(v, vw).z).sort((a, b) => a - b); return zs[1] - zs[0] < CONFIG.clatterEdgeT * Tm ? 1 : 2;
@@ -883,17 +913,73 @@ function dropSim(p) {
       frames.push(body.position.x, body.position.y, body.position.z, body.quaternion.x, body.quaternion.y, body.quaternion.z, body.quaternion.w);
       const fi = frames.length / 7 - 1; let hit = 0; // each knock: on another block or the ground (2026-12-04, Eli: "soft clatter effects for when the pieces are dropped on eachother")
       for (const eq of world.contacts) if ((eq.bi === body || eq.bj === body) && eq.enabled) hit = Math.max(hit, Math.abs(eq.getImpactVelocityAlongNormal()));
-      if (hit > CONFIG.stackClatterMinSpeed && fi - lastHit > 8) { hits.push([fi, hit, contact()]); lastHit = fi; }
+      const touching = hit > 0 || world.contacts.some(eq => (eq.bi === body || eq.bj === body) && eq.enabled);
+      if (tippedUp(body)) wasTipped = true;
+      const flop = touching && wasTipped && contact() === 0; if (flop) wasTipped = false;
+      if (touching && (fi - lastAir >= airF || !landedOnce || flop) && fi - lastHit > 6) { hits.push([fi, Math.max(hit, CONFIG.stackClatterMinSpeed), contact()]); lastHit = fi; } // a landing or a flop (not each rattle: 2026-12-07, Eli)
+      if (touching) { landedOnce = true; lastAir = fi; } // (lastAir: the last frame it was touching something, so fi - lastAir is how long it's been in the air)
+      slides.push(slideOnBlocks(world.contacts, body, bm)); touch.push(touchesBlock(world.contacts, body, bm)); // sliding along another piece (the scrape); touching one at all
     }
     if (body.sleepState === CANNON.Body.SLEEPING) break;
   }
-  frames.push(body.position.x, body.position.y, body.position.z, body.quaternion.x, body.quaternion.y, body.quaternion.z, body.quaternion.w);
-  return { frames, hits };
+  frames.push(body.position.x, body.position.y, body.position.z, body.quaternion.x, body.quaternion.y, body.quaternion.z, body.quaternion.w); slides.push(0); touch.push(touch.length ? touch[touch.length - 1] : false);
+  scrapeOnlyOff(slides, touch); scrapeOnlySeen(slides);
+  return { frames, hits, slides };
+}
+// landing on another piece is the clatter, not a scrape: each stretch of touching another piece has no scrape for its first moments (the
+// hit and its skid); sliding around on it after that, or off it, still scrapes. (2026-12-07, Eli: "dont playt eh scrape when one piece drops
+// onto another, that should be a clatter sound", then: "you can still have some scraping while one pice is sliding around on another, just
+// shoulnt be there when its just hit another")
+function scrapeOnlyOff(slides, touch) {
+  const skip = Math.round(AUDIO.scrapeLandSkipMs / FRAME_MS);
+  for (let i = 0; i < touch.length;) {
+    if (!touch[i]) { i++; continue; }
+    let j = i; while (j < touch.length && touch[j]) j++; // touching from i to j-1
+    for (let k = i; k < Math.min(j, i + skip); k++) slides[k] = 0;
+    i = j;
+  }
+}
+// a scrape only for a slide you can see: moving at least scrapeMinSpeed, for at least scrapeMinTravel without stopping; silent the moment it stops
+// (2026-12-07, Eli: "I want the slides to be reserved for when you can really see motion happening ... mapped to when there's motion and stop when there's not")
+function scrapeOnlySeen(slides) {
+  const min = AUDIO.scrapeMinSpeed, gap = Math.round(AUDIO.scrapeGapMs / FRAME_MS), dt = FRAME_MS / 1000;
+  for (let i = 0; i < slides.length;) {
+    if (!(slides[i] > min)) { slides[i] = 0; i++; continue; }
+    let j = i, last = i, travel = 0; // a run of sliding (short stops inside it are bridged)
+    while (j < slides.length && (slides[j] > min || j - last <= gap)) { if (slides[j] > min) { last = j; travel += slides[j] * dt; } j++; }
+    for (let k = i; k < j; k++) slides[k] = travel < AUDIO.scrapeMinTravel || k > last ? 0 : slides[k] > min ? slides[k] : slides[k - 1]; // (a short stop inside: carries on)
+    i = last + 1;
+  }
+}
+// live: the same, as it happens (it starts once it has slid scrapeMinTravel)
+function seenSlide(d, s, dtMs, real = 0) { // real: how far it's really moving (a pull: the hand's speed), for scrapeMinTravel
+  if (s > AUDIO.scrapeMinSpeed) { if (live.t - (d.slideLast ?? -1e9) > AUDIO.scrapeGapMs) d.travel = 0; d.slideLast = live.t; d.travel = (d.travel || 0) + Math.max(s, real) * dtMs / 1000; return d.seenS = d.travel >= AUDIO.scrapeMinTravel ? s : 0; }
+  return live.t - (d.slideLast ?? -1e9) <= AUDIO.scrapeGapMs ? d.seenS || 0 : (d.seenS = 0); // (a short stop inside a slide: carries on)
+}
+function touchesBlock(contacts, body, bm) { return contacts.some(eq => eq.enabled && (eq.bi === body || eq.bj === body) && (eq.bi === body ? eq.bj : eq.bi).material === bm); }
+const zUpV = new CANNON.Vec3(0, 0, 1), upV = new CANNON.Vec3();
+function tipped(body, deg) { body.quaternion.vmult(zUpV, upV); return Math.abs(upV.z) < Math.cos(deg * Math.PI / 180); } // tilted over an edge (either way up)
+function standing(mesh) { const u = new THREE.Vector3(0, 0, 1).applyQuaternion(mesh.quaternion); return Math.abs(u.z) < Math.cos(CONFIG.standDeg * Math.PI / 180); } // up on its edge (a block's mesh; lying upside down is flat, not standing)
+// how fast a body slides along another piece it touches (m/s, along their touching faces; 0 = not touching one). Pieces are the bodies with the block material
+function slideOnBlocks(contacts, body, bm) {
+  let best = 0;
+  for (const eq of contacts) {
+    if (!eq.enabled || (eq.bi !== body && eq.bj !== body)) continue;
+    const other = eq.bi === body ? eq.bj : eq.bi; if (other.material !== bm) continue; // (the ground and the pocket: not a scrape)
+    if (other.position.z > body.position.z) continue; // only the piece on top makes the sound (both made it: a doubled scrape, 2026-12-06)
+    // where they touch (a piece turning on a corner: its middle moves, the corner doesn't. That read as a slide, 2026-12-07, Eli)
+    const rb = eq.bi === body ? eq.ri : eq.rj, ro = eq.bi === body ? eq.rj : eq.ri;
+    const rv = body.velocity.vadd(body.angularVelocity.cross(rb)).vsub(other.velocity.vadd(other.angularVelocity.cross(ro)));
+    const n = eq.ni, vn = rv.dot(n), tx = rv.x - n.x * vn, ty = rv.y - n.y * vn, tz = rv.z - n.z * vn;
+    best = Math.max(best, Math.hypot(tx, ty, tz));
+  }
+  return best;
 }
 
 window.Scene3D = {
   ok: false,
   crackedOutline: p => insetPoints(p, scaled(CONFIG.introGap3dPx ?? CONFIG.introGapPx) / 2 * R), // a piece's cracked shape, screen px around its center (for checking shapes)
+  wornOutline: p => insetPoints(p, Math.max(scaled(CONFIG.introGap3dPx ?? CONFIG.introGapPx) / 2 * R, 0.5)), // a piece's chipped shape, screen px around its center
   planProgress: () => ready ? 1 : planFrac, // 0..1: how far along working out the throw is (for the loading logo)
   planned: () => !!ready, // the throw is worked out ahead (the page waits for it before fading in: 2026-12-05, Eli)
   edge,
@@ -933,7 +1019,7 @@ window.Scene3D = {
       while (tm >= 0 && p._hit < r.hits.length && r.hits[p._hit][0] <= f.i) { const h = r.hits[p._hit++]; window.groundHit?.(h[1], h[2], h[3], h[0] * FRAME_MS + (p.delay || 0), footprint(p, r, h[0], h[3], h[5])); window.clatterHit?.(h[4], h[3], h[1]); } // impact rings, and the clatter sound
       while (tm >= 0 && (p._roll || 0) < r.rolls.length && r.rolls[p._roll || 0][0] <= f.i) { const rl = r.rolls[p._roll = (p._roll || 0)]; p._roll++; window.clatterHit?.(1, rl[1], 0, CONFIG.rollVolume); } // tipping over an edge: an Edge clatter, quieter
       while (tm >= 0 && p._knock < r.knocks.length && r.knocks[p._knock][0] <= f.i) { const k = r.knocks[p._knock++]; window.clatterHit?.(CONFIG.knockContact, k[1], 0, CONFIG.knockVolume); } // knocked into another piece
-      window.scrapeAt?.(p.id, tm >= 0 && tm < p.flightMs ? r.slide[Math.min(f.i, r.slide.length - 1)] || 0 : 0); // the slide sound
+      if (AUDIO.scrapeInThrow) window.scrapeAt?.(p.id, tm >= 0 && tm < p.flightMs ? r.slide[Math.min(f.i, r.slide.length - 1)] || 0 : 0); // the slide sound
     });
     logoGroup.scale.set(1, 1, 1); logoGroup.position.set(0, 0, 0); ghostRoot.visible = false;
     draw();
@@ -980,22 +1066,26 @@ window.Scene3D = {
         const u = Math.min((now - b.seat.t0) / b.seat.ms, 1), e = u * u * u, s = toScreen(p.slot), zEnd = T / 2 - pocketD(T);
         x = lerp(b.seat.p0.x, s.x, e); y = lerp(b.seat.p0.y, -s.y, e); z = lerp(b.seat.p0.z, zEnd, e); q = b.seat.q0.clone().slerp(zq(0), Math.min(1, u * 1.6)); a = it.a; inset = true;
         b.h = z - T / 2; b.vh = 0; b.tx = b.ty = b.tvx = b.tvy = 0;
-        if (u >= 1) b.seat = null;
+        const [s0, s1] = AUDIO.scrapeSeat; window.scrapeAt?.(p.id, (s0 + (s1 - s0) * u) * AUDIO.scrapeFullSpeed); // the scrape as it slides in, then the thunk (2026-12-06, Eli)
+        if (u >= 1) { b.seat = null; window.stopScrape?.(p.id); }
       } else if (it && b.liveBody && !it.held) { // riding on a picked-up block: live physics
+        const ld = live && live.dyn.find(d => d.body === b.liveBody), sl = ld ? ld.slide || 0 : 0; window.scrapeAt?.(p.id, sl > AUDIO.scrapeMinSpeed ? sl : 0, AUDIO.scrapeStackFullSpeed); // sliding along another piece
         const { S } = units(), o = b.liveBody; x = o.position.x * S; y = o.position.y * S; z = o.position.z * S; q = new THREE.Quaternion(o.quaternion.x, o.quaternion.y, o.quaternion.z, o.quaternion.w); a = it.a; b.h = z - T / 2; b.vh = 0; b.tx = b.ty = b.tvx = b.tvy = 0; inset = true;
       } else if (it && b.drop) { // dropped onto the other blocks: the physics fall plays back, and it stays as it landed
-        const f = frameAt(b.drop, now - b.drop.t0); x = f.x; y = f.y; z = f.z; q = f.q; a = it.a; b.h = z - T / 2; b.vh = 0; b.tx = b.ty = b.tvx = b.tvy = 0; inset = true;
+        const f = frameAt(b.drop, now - b.drop.t0), sl = b.drop.slides ? b.drop.slides[Math.min(f.i, b.drop.slides.length - 1)] || 0 : 0; window.scrapeAt?.(p.id, sl > AUDIO.scrapeMinSpeed ? sl : 0, AUDIO.scrapeStackFullSpeed); // sliding along another piece
+        x = f.x; y = f.y; z = f.z; q = f.q; a = it.a; b.h = z - T / 2; b.vh = 0; b.tx = b.ty = b.tvx = b.tvy = 0; inset = true;
       } else if (it) {
         x = it.s.x; y = -it.s.y; q = zq(it.ang); a = it.a;
         const dt = b.t ? Math.min(now - b.t, 100) : 16; b.t = now;
         if (flat) { z += (p.air || 0) * CONFIG.flyHeight * T; b.h = 0; b.vh = 0; } // the scripted flight
         else { // held up; anything over the frame rides on top of its walls; in its slot, it sinks into the pocket; let go, it drops and bounces
-          const dep = pocketD(T), inPocket = dep > 0 && (phase === 'intro' || phase === 'cracking' || phase === 'snapping' || (p.clicked && !it.held)); // held over its spot: floats there until let go
+          const dep = pocketD(T), inPocket = dep > 0 && (phase === 'intro' || phase === 'cracking' || phase === 'snapping' || phase === 'rising' || (p.clicked && !it.held)); // held over its spot: floats there until let go
           const want = dep ? 0 : overFrame(p, it.s.x, it.s.y, it.ang) ? 1 : 0;
           b.over = (b.over || 0) + (want - (b.over || 0)) * (1 - Math.exp(-dt / CONFIG.overFrameMs));
           const target = inPocket ? -dep : Math.max(it.held ? (p.lift || 0) * Math.max(CONFIG.liftHeight, (p.holdLevel || 0) + CONFIG.holdClearance) * T : (p.base || 0) * T, b.over * (CONFIG.logoWallHeight * T + 1)); // let go on another piece: rests on top of it (p.base blocks up)
           b.h = b.h || 0; b.vh = b.vh || 0;
           if (phase === 'intro' || phase === 'cracking') { b.h = target; b.vh = 0; }
+          else if (phase === 'rising') { b.h = -dep + ((p.riseTo || 0) * T + dep) * (p.riseFrac || 0) + (p.riseBob || 0) * T; b.vh = 0; } // the ending: up out of the pocket to its own height, then slammed down (2026-12-06, Eli)
           else if (target >= b.h) { b.vh = 0; b.h = b.h < 0 ? b.h + (target - b.h) * (1 - Math.exp(-dt / 40)) : target; if (target - b.h < 0.05) b.h = target; } // pulled out of the pocket: eases up
           else {
             const g = CONFIG.dropGravity * T / 1e6; // block-thicknesses/s² → px/ms²
@@ -1033,9 +1123,10 @@ window.Scene3D = {
   },
   reset() { plan = null; blend = null; live = null; blocks.forEach(b => { if (b) { b.drop = null; b.liveBody = null; b.seat = null; } }); prepare(); },
   // let go on top of the other blocks: work out its fall with real physics (2026-12-04, Eli: "if it wouldnt balance, have it tilt and fall off")
-  drop(p) { if (!blocks[p.id]) return false; const { frames, hits } = dropSim(p); blocks[p.id].drop = { frames, hits, hit: 0, t0: performance.now() }; return true; },
+  drop(p) { if (!blocks[p.id]) return false; const { frames, hits, slides } = dropSim(p); blocks[p.id].drop = { frames, hits, slides, hit: 0, t0: performance.now() }; return true; },
   // let go while blocks ride on it: it joins their live physics (falls, and they with it) instead of its own worked-out drop. true if so
   released(p) { // let go. Into its slot: it drops in on its own (and is solid there from then on); anywhere else: it falls for real. true: falling for real
+    if (p.clicked) { const bb = blocks[p.id], { T } = units(); if (bb) { bb.h = -pocketD(T); bb.vh = 0; bb.tx = bb.ty = bb.tvx = bb.tvy = 0; } } // into its slot: straight down into place the instant it's let go, no gentle fall (2026-12-06, Eli)
     if (!live || !live.held || live.held.p !== p) return false;
     const hb = live.held.body, b = blocks[p.id], { S, T } = units();
     // it can land on any of them now
@@ -1051,14 +1142,14 @@ window.Scene3D = {
     hb.allowSleep = true; hb.sleepSpeedLimit = 0.08; hb.sleepTimeLimit = 0.2;
     hb.velocity.set(v.x * k * m, v.y * k * m, 0); hb.angularVelocity.set(0, 0, 0);
     const ax = hb.quaternion.vmult(new CANNON.Vec3(1, 0, 0)); hb.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 0, 1), Math.atan2(ax.y, ax.x));
-    hb.wakeUp(); b.drop = null; b.liveBody = hb; live.dyn.push({ p, body: hb, lastHit: -1e9, lastTouch: 0, off: false }); live.held = null; return true;
+    hb.wakeUp(); b.drop = null; b.liveBody = hb; live.dyn.push({ p, body: hb, lastHit: -1e9, lastTouch: 0, off: false, dropped: true }); live.held = null; return true;
   },
   // where a dropped block is (logo units, page angle) while its fall plays and after: null when it isn't one. Comes to rest flat: handed back (done, flat)
   dropPose(p) {
     const b = blocks[p.id]; if (b && b.liveBody) { const o = b.liveBody, { S } = units(), ax = o.quaternion.vmult(new CANNON.Vec3(1, 0, 0)); return { pos: toLogo(o.position.x * S, -o.position.y * S), angle: -Math.atan2(ax.y, ax.x), done: false, flat: false, z: o.position.z * S, up: o.quaternion.vmult(new CANNON.Vec3(0, 0, 1)).z }; }
     const d = b && b.drop; if (!d) return null;
     const ms = performance.now() - d.t0, n = d.frames.length / 7, f = frameAt(d, ms), done = ms >= (n - 1) * FRAME_MS;
-    while (d.hit < d.hits.length && d.hits[d.hit][0] * FRAME_MS <= ms) { const h = d.hits[d.hit++]; window.clatterHit?.(h[2], h[1], 0, stackGain(h[1])); } // its knocks, soft
+    while (d.hit < d.hits.length && d.hits[d.hit][0] * FRAME_MS <= ms) { const h = d.hits[d.hit++]; landSound(h[2], h[1], stackGain(h[1])); } // its landings
     const ax = new THREE.Vector3(1, 0, 0).applyQuaternion(f.q), up = new THREE.Vector3(0, 0, 1).applyQuaternion(f.q), flat = up.z > 0.995;
     // (it stays where the physics left it until picked up: in the pocket, on top of another, or leaning)
     return { pos: toLogo(f.x, -f.y), angle: -Math.atan2(ax.y, ax.x), done, flat, z: f.z, up: up.z };
@@ -1077,6 +1168,7 @@ window.Scene3D = {
     }
     b.drop = null; b.liveBody = null; b.seat = { p0: b.full.position.clone(), q0: b.full.quaternion.clone(), t0: performance.now(), ms };
   },
+  standing: p => { const b = blocks[p.id]; return !!(b && !p.clicked && standing(b.full)); }, // up on its edge: the piece in hand doesn't float over it
   clearDrop(p) { const b = blocks[p.id]; if (b) { b.drop = null; b.liveBody = null; } },
   jostle(strength) { // a loud hit on the piece in hand: what sits on it gets a little knock, up and to a random side
     if (!live || !live.held) return;
@@ -1088,6 +1180,6 @@ window.Scene3D = {
     liveBuild(p);
   },
   _sim: (p, vh) => simulate(p, { vh }), // for testing
-  _debug: () => ({ blocks, camera, THREE, simulate, makePlan, insetPoints, outlinePoints, live, dropShape: q => (q._dropShapeS = null, dropShape(q)), dropSim }),
+  _debug: () => ({ blocks, camera, THREE, simulate, makePlan, insetPoints, outlinePoints, live, scrapeOnlyOff, scrapeOnlySeen, dropShape: q => (q._dropShapeS = null, dropShape(q)), dropSim }),
 };
 try { build(); window.Scene3D.ok = true; prepare(); } catch (err) { console.warn('3D unavailable, using the flat pieces', err); window.Scene3D.failed = true; if (renderer) renderer.domElement.style.display = 'none'; }

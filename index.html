@@ -110,7 +110,37 @@ const CONFIG = {
   pulseSmall: 0.9,            // smallest size
   pulseAttackMs: 60,          // follows the music's loudness: grows this fast on a loud moment...
   pulseReleaseMs: 350,        // ...and shrinks back this slowly. (Was a steady pulse at a set bpm, last 17)
-  finalGrow: 1.25,            // over the final layer, start to end, the finished logo slowly grows to this size (2026-12-05, Eli)
+  finalGrow: 1,               // (was 1.25: the finished logo slowly grew over the final layer; off: 2026-12-06, Eli)
+  // The ending (2026-12-06, Eli): last piece in → the pieces jump up a little with a big shake, then rise through the final loop, cracks still
+  // showing, each to its own height, buzzing; on the final chord they slam down (a bigger shake) and ripples of the logo run out to the edges
+  riseT: 4,                   // how high they rise, block-thicknesses (a held piece is held at liftHeight: 1; was 2, then twice as high: 2026-12-06, Eli)...
+  riseSpread: 0.3,            // ...each piece a random amount higher or lower, up to this share (so you can see them rise apart; was 0.12, more variance: 2026-12-06, Eli)
+  riseOut: 0.15,              // ...and drifting out from the logo's center: none at the jump, spreading gradually to this far just before the chord (logo units;
+                              // was 0.06, reached with the rise. 2026-12-07, Eli: "gradually spread apart more as it gets closer to final chord")
+  riseBob: 0.12,              // ...each bobbing up and down on its own by this much (block-thicknesses), so they don't move together
+  riseUpMs: 700,              // last piece in: they all shoot straight up to their heights this fast, the moment it clunks in, then hover there buzzing until the chord
+                              // (2026-12-07, Eli: "immediately rise up as soon as the last one clunks in, so therye almost jumping up, na dhave them rise fast".
+                              // Was: a small jump, 15% of the way, then a slow rise through the whole final loop)
+  riseVibSpeedUp: 3,          // their buzz gets faster as the chord gets closer: up to this many times its normal speed just before it (2026-12-07, Eli)
+  shakeJumpPx: 22, shakeJumpMs: 450,  // ...with a big screen shake (was 14 px over 400 ms: bigger, 2026-12-07, Eli)
+  slamMs: 110,                // the slam: from their heights down into place over this long, landing on the chord
+  shakeSlamPx: 26, shakeSlamMs: 700,  // ...with an even bigger shake
+  riseFallbackMs: 12000,      // (no final layer to time it by: slam after this long)
+  // on the chord: ripples of the logo run out to past the screen's edges, one after another for as long as the chord rings, each as strong
+  // as the chord is loud at that moment, so they fade away with it (2026-12-07, Eli: "make it happen as long as teh final chord is happening
+  // and have them slowly fade as the final chord fades". Was a set number: 6, then 30, 84 ms apart)
+  endRippleGapMs: 140,        // a new one this often at first (a little more spread out than 84)...
+  endRippleGapSlow: 4,        // ...further and further apart as they fade: this many times that gap by the faintest (2026-12-07, Eli: "have the rate of the ripples slow down as they fade out")
+  endRippleMs: 2600,          // ...each taking this long to get there
+  endRippleOpacity: 0.6,      // the first one's strength
+  endRippleFloorDb: 25,       // the chord this far below its loudest (dB): ripples too faint to see, and they stop (was 45, then 35; 25 ends them about 3 s sooner: the last one starts ~5.3 s into the chord, gone by ~8 s. 2026-12-07, Eli)
+  endRippleFadePow: 1.8,      // ...and fading faster than the chord on the way there (1 = in step with it)
+  // the first one's strength; each next one this much of the one before
+  // they look like the ghosts of a held piece (a see-through copy with its edges), just the logo's trapezoid (no circle), wobbly and shifting
+  // as they go (2026-12-06, Eli). (Was: a thick glowing line of the whole logo, circle and all)
+  endRippleFill: 0.12, endRippleLinePx: 1.5, // see-through fill (share of the strength), and the edge line
+  endRippleWobble: 0.035, endRippleWobbleHz: 0.6, // how far the outline wanders in and out (share of its size), and how fast it shifts
+  endLockMinMs: 4000,         // after the slam, a click restarts only once the chord has rung out (at least this long) and the last ripple is gone
   pulseEaseInMs: 1500,        // grows gently from still to the full pulse
   introGap3dPx: 9,           // the same cracks with the 3D blocks: wider, since the blocks' sides fill in part of the gap
   loopsStartAfterMs: 250,     // (not used now: the loops start when the first piece is picked up, 2026-12-04, Eli)
@@ -131,8 +161,14 @@ const CONFIG = {
   chipOuterEdge: false,       // ...but not where a crack meets the logo's outer edge: a piece's side along the indent's wall stays fully flat, to tell where it goes (2026-12-05, Eli). true = worn there too
   crackTaper: 1,              // ...running out from the circle: this narrow at the circle (share of the width at the logo's edge; 1 = the same width all the way: 2026-12-05, Eli)...
   crackTipLength: 0.25,       // ...with a tapering tip this long at the front (share of the crack's length)...
-  crackVibratePx: 1.5,        // ...and from the click the whole logo vibrates this much (screen px), as the cracks form and on until the second click explodes it...
+  crackVibratePx: 2.2,        // (was 1.5; a little more: each piece moving about 1-3 px, 2026-12-07, Eli) ...and from the click the whole logo vibrates this much (screen px), as the cracks form and on until the second click explodes it...
+  standDeg: 50,            // a loose piece tipped up this far (on its edge) is solid to the piece in hand, which can knock it over instead of floating over it (2026-12-07, Eli)
   crackVibrateInMs: 250,      // ...fading in over this long
+  // each piece trembles on its own, and now and then knocks against the pocket's walls: a quick nudge out toward the logo's edge and back,
+  // so they look loose in the depression rather than one solid thing shaking. Not stronger overall (2026-12-07, Eli)
+  crackKnockMs: 70,           // how long one knock takes, out and back...
+  crackKnockGapMs: [250, 900], // ...each piece knocking again after a random wait in this range...
+  crackKnockShare: 0.6,       // ...and how the shake is split: this much in the knocks, the rest in the trembling
   introGapPx: 4,            // width of the cracks between pieces on the whole logo before it explodes (scaled with logo size). 0 = hairline seams
   darkenCurve: 3,            // how the pieces darken as they near the logo: 0 = even (straight line), bigger = stays light longer, then darkens faster and faster near the logo
   // Lifting a held piece (its shadow: see lightSlope etc. under Blocks)
@@ -215,18 +251,25 @@ const CONFIG = {
   clickInPx: 20,              // drag within this of its spot → clicks in
   blockDepthPx: 3,            // another piece overlapping a piece's slot by more than this (px) is in the way: it can't click in (2026-12-04, Eli)
   fallInOverlap: 0.75,         // ...or (resting at ground level) with at least this share of it over its slot...
-  fallInReach: 3, fallInMaxDeg: 25, fallInPullMs: 260, // (it's pulled in over this long, speeding up, then the thunk) // knocked or tumbled into the logo near its spot: clicks in within this many times the click-in distance, turned this little at most
+  fallInReach: 3, fallInMaxDeg: 25, fallInPullMs: 600, // (it's pulled in over this long, speeding up, then the thunk) // knocked or tumbled into the logo near its spot: clicks in within this many times the click-in distance, turned this little at most
   slideOffMs: 180,            // (flat pieces only) let go on top of another piece with its middle off that piece: it slides off the edge over this long, then drops
   stackFriction: 0.5,         // let go on top of another piece (3D): its fall is real physics. How grippy blocks are on each other and the ground...
   stackBounce: 0.02,          // ...how bouncy (almost not: pieces resting on each other kept making tiny bounces, and a clatter each time. 2026-12-04, Eli)...
   jostleMinStrength: 0.8, jostleSpeed: 0.45, jostleGapMs: 450, // (was 0.5 / 0.6 / no gap: tracks with steady noisy texture kept them hopping. 2026-12-04, Eli) // the piece in hand's music buzz doesn't shake what sits on it; only its track's loud hits (this strong, 0..1) knock it, up to this hard (m/s)
   pickUprightMs: 220,         // picked up while lying tipped or upside down: it turns upright in the hand over this long
   holdClearance: 0.6,         // held over other pieces, it floats this many block-thicknesses above them
-  stackClatterVolume: 0.5, stackClatterMinSpeed: 0.3, stackClatterFullSpeed: 1.2, // ...its knocks play the clatter, for knocks at least this hard (m/s), louder the harder: full (this loud vs the throw) from this hard on
+  stackClatterVolume: 1, stackClatterMinSpeed: 0.3, stackClatterFullSpeed: 1.2, // ...its knocks play the clatter, for knocks at least this hard (m/s), louder the harder: full (this loud vs the throw) from this hard on
   stackClatterGapMs: 150,     // ...and no more often than this per piece
+  // (stackClatterVolume was 0.5: twice as loud now, about +6 dB, 2026-12-07, Eli: "make the clatter and plop sound that come from pieces touching eaxhcother louder")
+  stackClatterFloor: 0.4,     // ...the softest knock or landing is still this share of full (it never goes silent: a piece slowly flopping onto its face still thuds. 2026-12-07, Eli)
+  knockedClatterDb: 4,        // pieces moved by other pieces (not the one dropped): their knocks, landings and thuds this many dB louder (2026-12-07, Eli)
+  knockedLandAirMs: 60,       // ...off the ground (or off another piece) at least this long, then touching down: a landing, always heard however soft
+  knockedThudTiltDeg: 25,     // ...tipped up at least this far, then coming down flat on a face: the face thud, always heard however slow
+  faceBlendClatter: 0.5,      // a piece landing flat (the face thud) has a clatter blended in, this loud vs the thud (2026-12-07, Eli: "blend the face thud with a clatter")...
+  faceBlendContact: 2,        // ...which clatter: 1 Edge, 2 Corner
   stackDamping: 0.3, stackSpinDamping: 0.4, // ...and they settle (more damping: they never quite came to rest)
   liveHandMaxSpeed: 0.5, liveHandMaxSpin: 4, // picking up a piece with others on it: it pushes them no faster than this (m/s, radians/s)...
-  liveMaxSpeed: 0.9, liveMaxSpin: 8, liveMaxUp: 0.8, // (and upward no faster than liveMaxUp, m/s) // ...and nothing it knocks flies faster than this (2026-12-04, Eli: "flings the piece that was ontop off at wayy to high a speed")
+  liveMaxSpeed: 0.9, liveMaxSpin: 8, liveMaxUp: 0.25, // (and upward no faster than liveMaxUp, m/s) // ...and nothing it knocks flies faster than this (2026-12-04, Eli: "flings the piece that was ontop off at wayy to high a speed")
   physSimplifyPx: 2,          // ...and their rough crack edges smoothed to within this (px)
   physArcStep: 0.35,          // the pieces' real shapes in the drop/carry physics: the curve round the circle in steps this big (radians); fewer = faster
   dropCarry: 0.3, dropMaxSpeed: 0.5, // ...and how much of the way it was moving it keeps, up to this fast (m/s) (2026-12-04, Eli)
@@ -394,13 +437,15 @@ const SKETCH7 = [ // Eli's second 7-piece sketch (2026-12-05, Design/sketches/se
   [[341, 447], [341, 455], [342, 464], [343, 472], [344, 480], [344, 488], [345, 496], [346, 504], [347, 511], [347, 520], [348, 522]], // bottom
   [[297, 429], [293, 436], [289, 443], [283, 448], [277, 453], [270, 458], [263, 462], [255, 466], [247, 470], [239, 473], [230, 475], [220, 476], [212, 477], [203, 479], [194, 480]], // lower-left
 ];
-const SKETCH6 = [ // Eli's 6-piece sketch (2026-12-06, Design/sketches/six-piece-cuts.png; same 700×700 frame), traced; clockwise from the upper-left crack
-  [[282, 315], [277, 310], [271, 302], [264, 295], [257, 288], [250, 281], [244, 273], [241, 265]], // upper-left
-  [[352, 280], [354, 269], [356, 259], [357, 249], [360, 240], [364, 230], [368, 220], [373, 212], [379, 204], [385, 196], [390, 186], [396, 179]], // top, curving up and right
-  [[430, 388], [444, 387], [452, 386], [460, 385], [472, 385], [479, 384]], // right
-  [[389, 438], [393, 445], [399, 454], [404, 463], [410, 471], [417, 478], [425, 484], [433, 489], [443, 493], [453, 497], [464, 499], [475, 501], [486, 502], [497, 503], [509, 504]], // lower-right
-  [[303, 432], [296, 435], [289, 442], [284, 451], [282, 462], [281, 472], [280, 482], [280, 493], [280, 503], [281, 514]], // bottom-left hook
-  [[273, 391], [262, 391], [255, 392], [248, 392], [241, 392], [234, 392], [227, 392], [220, 391]], // left
+const SKETCH6 = [ // Eli's 6-piece sketch (2026-12-06, Design/sketches/six-piece-cuts.png; same 700×700 frame); clockwise from the upper-left crack.
+  // Each crack is straight lines between these points: where the sketch curves, two straight lines meeting at a sharp corner, placed where
+  // the lines fitted to the curve's two ends cross (2026-12-06, Eli: "if i drew them curver, have claude make it two straight lines making a sharp angle")
+  [[282, 315], [241, 265]],             // upper-left, straight
+  [[352, 280], [360, 231], [396, 179]], // top: up, then a corner bending right
+  [[430, 388], [479, 384]],             // right, straight
+  [[389, 438], [422, 493], [509, 504]], // lower-right: down, then a corner bending right
+  [[303, 432], [281, 447], [281, 514]], // bottom-left hook: left, then a corner turning straight down
+  [[273, 391], [220, 391]],             // left, straight
 ];
 // sketch px → logo units: the sketch's trapezoid (top y 174.5, bottom 524.5, sides 260.5→175.5 and 438.5→523.5) onto TRAP
 function u7(x, y) {
@@ -417,10 +462,10 @@ function trapPos(q) { // where a point on the logo's edge sits, going clockwise 
   }
   return best;
 }
-function sketchCut(px, seed) { // a traced crack: from the circle to the logo's edge, smoothed, with the same hand-drawn wobble as the 4-piece cuts
+function sketchCut(px, seed, sharp) { // (sharp: straight lines between the points, corners kept sharp, not a smooth curve) // a traced crack: from the circle to the logo's edge, smoothed, with the same hand-drawn wobble as the 4-piece cuts
   const q = px.map(([x, y]) => u7(x, y)), c = CIRCLE.c, f = q[0], a0 = Math.atan2(f.y - c.y, f.x - c.x), rr = CIRCLE.r * 1.0005;
   q.unshift({ x: c.x + rr * Math.cos(a0), y: c.y + rr * Math.sin(a0) }); // starts on the circle, straight out from its center
-  const l = q[q.length - 1], m = q[q.length - 3], dl = Math.hypot(l.x - m.x, l.y - m.y), dx = (l.x - m.x) / dl, dy = (l.y - m.y) / dl;
+  const l = q[q.length - 1], m = q[q.length - (sharp ? 2 : 3)], dl = Math.hypot(l.x - m.x, l.y - m.y), dx = (l.x - m.x) / dl, dy = (l.y - m.y) / dl;
   let te = Infinity; // ...and carries on in its last direction to the logo's edge
   for (let e = 0; e < 4; e++) {
     const a = TRAP[e], b = TRAP[(e + 1) % 4], ex = b.x - a.x, ey = b.y - a.y, den = dx * ey - dy * ex; if (Math.abs(den) < 1e-9) continue;
@@ -431,7 +476,7 @@ function sketchCut(px, seed) { // a traced crack: from the circle to the logo's 
   if (te < 0.004) q.splice(q.length - 2, 1); // the last traced point was already at the edge
   const sm = []; // smooth: a Catmull-Rom curve through the traced points, a point every ~0.015 logo units
   for (let i = 0; i + 1 < q.length; i++) {
-    const p0 = q[Math.max(i - 1, 0)], p1 = q[i], p2 = q[i + 1], p3 = q[Math.min(i + 2, q.length - 1)];
+    const p1 = q[i], p2 = q[i + 1], p0 = sharp ? p1 : q[Math.max(i - 1, 0)], p3 = sharp ? p2 : q[Math.min(i + 2, q.length - 1)]; // (sharp: the curve through p1, p1, p2, p2 is the straight line)
     const n = Math.max(1, Math.round(Math.hypot(p2.x - p1.x, p2.y - p1.y) / 0.015));
     for (let k = 0; k < n; k++) {
       const t = k / n, t2 = t * t, t3 = t2 * t, w = (a, b, cc, d) => 0.5 * (2 * b + (-a + cc) * t + (2 * a - 5 * b + 4 * cc - d) * t2 + (-a + 3 * b - 3 * cc + d) * t3);
@@ -449,7 +494,7 @@ function sketchCut(px, seed) { // a traced crack: from the circle to the logo's 
   });
 }
 function makePieces7(sketch) { // piece i lies between crack i and the next one clockwise. 7-piece: 1 top-left, 2 top (the wedge between the curve and the straight crack), 3 top-right, 4 right, 5 bottom-right, 6 bottom-left, 7 left. 6-piece: top-left, top-right, right, bottom, bottom-left, left
-  CUTS = sketch.map((px, i) => sketchCut(px, 21 + i));
+  CUTS = sketch.map((px, i) => sketchCut(px, 21 + i, sketch === SKETCH6));
   return CUTS.map((a, i) => {
     const b = CUTS[(i + 1) % CUTS.length], sa = trapPos(a[a.length - 1]); let sb = trapPos(b[b.length - 1]); if (sb < sa) sb += 4;
     const corners = []; for (let k = Math.floor(sa) + 1; k < sb; k++) corners.push(TRAP[k % 4]);
@@ -534,9 +579,10 @@ const AUDIO = {
     clickOut: null,            // a piece unclicks from its spot 
     drop: 'event:/drop pop',   // a piece is let go outside its spot
     clatter: 'event:/clatter', // a piece hits the ground in the throw. Parameter `contact`: Face / Edge / Corner
-    scrape: null,              // off for now (2026-12-04, Eli: the pieces mostly bounce, hardly slide). Was 'event:/Scrape': a piece sliding along the ground (looping, one per piece). Parameter `Speed` 0-1
+    scrape: 'event:/Scrape_loop', // (was event:/Scrape until 2026-12-07, Eli) a piece sliding on another piece, or pulled sliding into its spot (2026-12-06, Eli; a multi instrument, looping, one per piece). Parameter `Speed` 0-1. (Off in the throw: there they mostly bounce, hardly slide)
     stitch: 'event:/zip_end',  // the last piece goes in and the cracks stitch together (2026-12-04, Eli)
-    ending: 'event:/ending fade', // the ending layer: in for the final layer's last 4 bars, then fades out over 8 (2026-12-04, Eli)
+    ending: null,              // (was 'event:/ending fade', the ending layer fading out over 8 bars; gone: the final chord rings out instead. 2026-12-06, Eli)
+    chord: 'event:/Final Chord', // the final chord, on the slam: everything else stops and it rings out (2026-12-06, Eli)
     layer5: 'event:/final layer', // the final layer: when the logo zips up, from its top with the loops back at bar 1; plays once (2026-12-04, Eli)
     layer1: 'event:/top left',        // 4-piece cut: top-left piece's loop (piece 1)
     layer2: 'event:/top right',       // 4-piece cut: top-right piece's loop (piece 2)
@@ -560,7 +606,7 @@ const AUDIO = {
   layer5FadeInMs: 3000,    // how long the final layer takes to fade in (it comes in where the loops have got to, and ends where its 16 bars end. 2026-12-04, Eli)
   endingInBars: 4,         // the ending layer comes in from its top for the final layer's last this-many bars, fading in over them...
   endingOutBars: 8,        // ...then, once everything else stops, fades out over this many bars (2026-12-04, Eli)
-  finalRepeatPast: 0.5,   // the last piece goes in later than this far through the loop: the final layer plays to the end AND once more, whole (2026-12-05, Eli)
+  finalRepeatPast: 0.75,  // the last piece goes in later than this far through the loop: the final layer plays to the end AND once more, whole (2026-12-05, Eli; was 0.5, now 75%: 2026-12-07, Eli)
   endingLeadMs: 25,        // start the ending fade (and stop the final layer) this much early, to land on the beat
   layer5Id: 99,            // the final layer's slot alongside the piece loops (those use the piece numbers 0, 1, 2...: this stays clear of them)
   layerFadeOutMs: 300,     // piece index → its looping layer. Plays while held; keeps playing if it's clicked in when let go
@@ -568,8 +614,22 @@ const AUDIO = {
   bufferSize: 1024, // samples per block (2 blocks). 512 ≈ 21 ms delay, 1024 ≈ 43 ms, 2048 ≈ 85 ms. (Was 512: busy frames, like the explosion, could run past it and the sound buzzed. 2026-12-04, Eli)
   clatterQuiet: 0.35,      // clatter volume for the softest hit (the hardest is full), so soft taps sit back
   clatterFullSpeed: 3,     // ...full volume from a hit this hard (m/s)
+  holdDuckDb: 6,          // while a piece is held, every other layer is this much quieter (dB; was 5)...
+  holdBoostDb: 2,         // ...and the held one this much louder (2026-12-06, Eli)...
+  holdDuckMs: 120,        // ...dipping and coming back with this smoothing (ms)
   scrapeFullSpeed: 1.5,    // Scrape's Speed = 1 at this sliding speed (m/s); slides peak around 0.5-1.2
-  scrapeSmooth: 0.35,      // how quickly Speed follows the slide each frame (1 = instantly)
+  scrapeStackFullSpeed: 0.35, // ...and for a piece sliding on another piece (slower: dropped pieces move at 0.5 m/s at most)
+  scrapeMinSpeed: 0.06,    // slower than this (m/s) on another piece: not sliding (just settling). Measured where they touch, so a piece turning on a corner isn't a slide (was 0.04 at its middle, 2026-12-07)
+  scrapeMinTravel: 0.03,   // ...and only once it has slid this far (m; a block is 0.075 thick) without stopping: a slide you can see, not a micro-slip as it lands
+  scrapeGapMs: 60,         // (a stop shorter than this doesn't break the slide)
+  scrapeVolume: 0.7,       // the scrape's volume (about -3 dB, 2026-12-07, Eli: "the scrapes can be a little quieter")
+  scrapePullFullSpeed: 2,   // a piece on the one in hand as it's pulled scrapes, Speed 1 at a pull this fast (m/s; a slow pull, about 100 px a second, gives about Speed 0.33)
+  scrapePullMinSpeed: 0.08, // ...from a pull this fast (m/s, about 20 px a second)
+  // the scrape is for sliding on or off another piece (or into its spot), not for hitting one: that's the clatter (2026-12-07, Eli)
+  scrapeLandSkipMs: 250,   // ...so none in the first moments after it hits another piece (the hit and its skid); sliding around on it after that, or off it, still scrapes
+  scrapeInThrow: false,    // the throw's slides along the ground (off: 2026-12-04, Eli)
+  scrapeSeat: [0.35, 0.95], // pulled sliding into its spot: Speed from this to this as it speeds up
+  scrapeSmooth: 0.5,       // how quickly Speed follows the slide each frame (1 = instantly; was 0.35, tighter to the motion 2026-12-07)
   status: 'loading…', system: null, desc: {},
   load: { engine: false, got: {}, total: {} }, // how far the loading has got (for the loading logo)
 };
@@ -645,13 +705,17 @@ function layersStopAll() {
 const layerFadeIn = {}, layerFadeOut = {}; // a different fade for some layers (the final one) / for all at the very end
 function layerStart(p) { layersStartAll(); layerWant[p.id] = 1; } // fade its layer in
 function layerStop(p) { layerWant[p.id] = 0; }                    // fade its layer out
+// while you hold a piece, every other layer dips a little, so the one in your hand is always the loudest (2026-12-06, Eli)
+const layerDuck = {};
 function layersUpdate(dt) { // called every frame: move each layer's volume toward where it should be
+  const held = phase === 'play' && drag && drag.piece ? drag.piece.id : null, dip = Math.pow(10, -AUDIO.holdDuckDb / 20), boost = Math.pow(10, AUDIO.holdBoostDb / 20), k = 1 - Math.exp(-dt / AUDIO.holdDuckMs);
   for (const id of Object.keys(layerInst)) {
-    const want = layerWant[id], v = layerVol[id];
-    if (v === want) continue;
+    const want = layerWant[id], v = layerVol[id], d0 = layerDuck[id] ?? 1, dWant = held === null ? 1 : +id === held ? boost : dip;
+    const d = Math.abs(dWant - d0) < 0.002 ? dWant : d0 + (dWant - d0) * k; layerDuck[id] = d;
+    if (v === want && d === d0) continue;
     const step = dt / (want > v ? (layerFadeIn[id] || AUDIO.layerFadeInMs) : (layerFadeOut.all || AUDIO.layerFadeOutMs));
     layerVol[id] = want > v ? Math.min(v + step, want) : Math.max(v - step, want);
-    layerInst[id].setVolume(layerVol[id]);
+    layerInst[id].setVolume(layerVol[id] * d);
   }
 }
 // ---- The ending (2026-12-04, Eli): all pieces in → the four loops keep playing; the final layer comes in where they've got to, in time, fading in slowly.
@@ -689,6 +753,7 @@ function finalStop() { // all five (the loops and the final layer) just stop, to
   endingOut(); finalRun.done = true; clearTimeout(finalRun.stopTimer);
   for (const id of Object.keys(layerInst)) { try { layerInst[id].setVolume(0); layerVol[id] = 0; layerWant[id] = 0; } catch (e) {} }
   try { finalRun.inst.stop(AUDIO.FMOD.STUDIO_STOP_IMMEDIATE); } catch (e) {}
+  slamDown(performance.now()); // the pieces slam down, and the final chord rings out (2026-12-06, Eli)
   try { AUDIO.system.update(); } catch (e) {} // now, not on the next 20 ms tick
 }
 function layer5Update(now) {
@@ -702,9 +767,10 @@ function layer5Update(now) {
     if (pos !== null) {
       const measure = AUDIO.beatsPerMeasure * 60000 / AUDIO.bpm, lead = AUDIO.endingLeadMs, len = finalRun.len;
       const wrapped = pos < finalRun.lastPos - 1000 && finalRun.lastPos > len - 2 * measure && pos < 2 * measure; // looped back to its top (the final layer loops in FMOD; only counts from near its end, to near its top)
-      // came in more than halfway through: the first time round runs out and it plays once more, whole (2026-12-05, Eli)
+      // came in more than 75% through (finalRepeatPast): the first time round runs out and it plays once more, whole (2026-12-05, Eli)
       if (wrapped && finalRun.pass < finalRun.passes) { finalRun.pass++; finalRun.lastPos = pos; return; }
       const lastPass = finalRun.pass >= finalRun.passes;
+      if (rise && !rise.slammed) rise.slamAt = now + (finalRun.passes - finalRun.pass) * len + Math.max(len - pos - lead, 0); // when the chord lands: the rise is timed to reach the top just before
       if (lastPass) {
         // the ending layer: in from its top on the 1 of the last pass's last endingInBars bars (or the next bar line, if it came in later),
         // fading in over them; full when everything else stops; then fading out over endingOutBars (2026-12-04, Eli)
@@ -727,7 +793,7 @@ function layer5Update(now) {
   AUDIO.system.update();
   const o = {}; let len = null; try { const r = d.getLength(o); len = typeof r === 'number' ? r : o.val; } catch (e) {}
   const id = AUDIO.layer5Id; layerInst[id] = inst; layerVol[id] = 0; layerWant[id] = 1; layerFadeIn[id] = AUDIO.layer5FadeInMs; // the pulse and ghosts follow it
-  const passes = len && startPos > len * AUDIO.finalRepeatPast ? 2 : 1; // more than halfway through: once more, whole
+  const passes = len && startPos > len * AUDIO.finalRepeatPast ? 2 : 1; // more than 75% through: once more, whole
   finalRun = len ? { inst, len, startPos, lastPos: startPos, ending: false, done: false, pass: 1, passes, t0: now, synced: !(startPos > 0) } : null;
   layer5Start = now;
   finalGrowMs = len ? Math.max(len - startPos + (passes - 1) * len, 1000) : 30000; // the logo grows over all of it (if its length can't be read: half a minute)
@@ -782,6 +848,11 @@ function downbeatUpdate(now) {
 }
 // ghosts: a copy of a shape that grows and fades on a loud hit
 const ghosts = [];
+function wornShape(p) { // the piece's own chipped outline as a path (for its ghosts), or its plain shape without the 3D scene
+  if (!(window.Scene3D && Scene3D.ok && Scene3D.wornOutline)) return p.shape;
+  if (p._worn && p._wornR === R) return p._worn;
+  try { const P = new Path2D(); Scene3D.wornOutline(p).forEach((q, i) => i ? P.lineTo(q.x, q.y) : P.moveTo(q.x, q.y)); P.closePath(); p._worn = P; p._wornR = R; return P; } catch (e) { return p.shape; }
+}
 function onHit(id, now, strength = 1) {
   if (phase === 'play') {
     const p = pieces.find(q => q.id === id);
@@ -802,7 +873,7 @@ function drawGhosts(now, look, logoScale) {
     if (!g.light) { // flat gray copy (the earlier look), for pieces that aren't locked in
       if (use3D() && CONFIG.ghost3D) continue; // the 3D copy stands in for it
       ctx.save(); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.fillStyle = `rgba(${look.ink},${CONFIG.ghostFlatOpacity * (1 - t)})`;
-      const s = toScreen(g.pos); ctx.translate(s.x, s.y); ctx.rotate(g.angle); ctx.scale(grow, grow); ctx.fill(g.piece.shape);
+      const s = toScreen(g.pos); ctx.translate(s.x, s.y); ctx.rotate(g.angle); ctx.scale(grow, grow); ctx.fill(wornShape(g.piece));
       ctx.restore(); continue;
     }
     const blur = CONFIG.ghostBlurPx * (0.4 + 0.6 * t), split = CONFIG.ghostSplitPx * (0.3 + t);
@@ -811,7 +882,7 @@ function drawGhosts(now, look, logoScale) {
     for (const [dx, col, k] of passes) { // drawn off-screen; only the blurred shadow lands in place
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.shadowColor = `rgba(${col},${a * k})`; ctx.shadowBlur = blur * dpr; ctx.shadowOffsetX = (OFF + dx) * dpr; ctx.shadowOffsetY = 0;
-      if (g.piece) { const s = toScreen(g.pos); ctx.translate(s.x - OFF, s.y); ctx.rotate(g.angle); ctx.scale(grow, grow); ctx.fill(g.piece.shape); }
+      if (g.piece) { const s = toScreen(g.pos); ctx.translate(s.x - OFF, s.y); ctx.rotate(g.angle); ctx.scale(grow, grow); ctx.fill(wornShape(g.piece)); }
       else { const kk = grow * logoScale; ctx.translate(C.x - OFF, C.y); ctx.scale(kk, kk); ctx.translate(-C.x, -C.y); ctx.fill(logoPath, 'evenodd'); }
     }
     ctx.restore();
@@ -851,15 +922,16 @@ window.clatterHit = (contact, speed, x, gain = 1) => { // a piece strikes the gr
   } catch (e) { console.warn('clatter', e); }
 };
 const scrapes = {}; // piece id → { inst, v, seen }
-window.scrapeAt = (id, slideSpeed) => { // each frame of the throw: how fast this piece is sliding (m/s, 0 = not sliding)
+window.scrapeAt = (id, slideSpeed, full = AUDIO.scrapeFullSpeed) => { // each frame: how fast this piece is sliding (m/s, 0 = not sliding; full: the speed that's Speed 1)
   const d = AUDIO.desc.scrape; if (!AUDIO.system || !d) return;
-  const want = Math.min(slideSpeed / AUDIO.scrapeFullSpeed, 1); let sc = scrapes[id];
-  if (!sc && want > 0.03) { try { const inst = d.createInstance(); inst.setParameterByName('Speed', 0, true); inst.start(); sc = scrapes[id] = { inst, v: 0 }; } catch (e) { return; } }
+  const want = Math.min(slideSpeed / full, 1); let sc = scrapes[id];
+  if (!sc && want > 0.03) { try { const inst = d.createInstance(); inst.setParameterByName('Speed', 0, true); inst.setVolume(AUDIO.scrapeVolume ?? 1); inst.start(); sc = scrapes[id] = { inst, v: 0 }; } catch (e) { return; } }
   if (!sc) return;
+  if (want === 0) { stopScrape(id); return; } // stops the moment the slide does (2026-12-07, Eli: "stop when there's not motion")
   sc.seen = performance.now(); sc.v += (want - sc.v) * AUDIO.scrapeSmooth;
   try { sc.inst.setParameterByName('Speed', sc.v, false); } catch (e) {}
-  if (want === 0 && sc.v < 0.01) stopScrape(id);
 };
+// (stopScrape below is already global, so Scene3D can call window.stopScrape. Reassigning it here made it call itself forever: the scrape never stopped and every frame crashed, so nothing could be picked up. 2026-12-06)
 function stopScrape(id) { const sc = scrapes[id]; if (!sc) return; delete scrapes[id]; try { sc.inst.stop(AUDIO.FMOD.STUDIO_STOP_ALLOWFADEOUT); sc.inst.release(); } catch (e) {} }
 setInterval(() => { const now = performance.now(); for (const id in scrapes) if (now - scrapes[id].seen > 150) stopScrape(id); }, 100); // the throw got cut short (a piece grabbed, a restart): stop its slide
 let vibrateInst = null; // the trembling loop before the explosion
@@ -890,8 +962,17 @@ const use3D = () => !!window.Scene3D?.ok;
 window.pieceTouched = p => {
   if (!p.checkWrong) return; p.checkWrong = false;
   const P = piecePts(p);
-  if (!p.clicked && (sepVec(TRAP, P) || P.some(v => inPoly(TRAP, v.x, v.y))) && slotOverlap(p) < CONFIG.fallInOverlap) { p.wrongAt = performance.now(); playOneShot('wrong'); }
+  if (!p.clicked && (sepVec(TRAP, P) || P.some(v => inPoly(TRAP, v.x, v.y))) && slotOverlap(p) < CONFIG.fallInOverlap) {
+    if (canSlideIn(p)) p.wrongPending = true; // it may slide in by itself: wait and see (if it comes to rest outside its spot instead, the flash comes then)
+    else { p.wrongAt = performance.now(); playOneShot('wrong'); }
+  }
 };
+// close enough to its own spot, turned little enough and nothing in the way: it will slide in by itself, so no "not here"
+// (2026-12-07, Eli: "if a piece is placxed in a spot such that it can slide into its place on its own, dont playt he wrong place noise and flash the piece red")
+function canSlideIn(p) {
+  const an = Math.atan2(Math.sin(p.angle), Math.cos(p.angle));
+  return distToSlot(p) <= clickInDist() * CONFIG.fallInReach && Math.abs(an) <= CONFIG.fallInMaxDeg * Math.PI / 180 && !slotBlocked(p);
+}
 // ---- Loading (2026-12-05, Eli: "fade the site in and not allow interactivity until everythings fully loaded so that the sound
 // can play instantly on the first click"): a cover in the background color hides the page until the sound engine, both banks,
 // every sound's samples, the 3D scene and its throw are all ready; then it fades away and clicks work. If something fails or
@@ -1093,7 +1174,7 @@ const ridingOnHand = p => { const b = Scene3D._debug().blocks[p.id]; return !!(b
 const blockDropping = p => { const b = Scene3D._debug().blocks[p.id]; return !!(b && (b.drop || b.liveBody)); };
 function stackLevels() { // how many blocks up each loose piece sits (0: on the ground). Later in the list = on top
   const h = drag?.piece; // the held piece floats clear of whatever it's over (so letting go drops it onto them: a real knock)
-  if (h) { h.holdLevel = 0; if (!h.clicked) { const P = piecePts(h); pieces.forEach(q => { if (q !== h && onGround(q) && !(use3D() && ridingOnHand(q)) && Math.hypot(q.pos.x - h.pos.x, q.pos.y - h.pos.y) < q.bound + h.bound && sepVec(piecePts(q), P)) h.holdLevel = Math.max(h.holdLevel, (q.base || 0) + 1); }); } }
+  if (h) { h.holdLevel = 0; if (!h.clicked) { const P = piecePts(h); pieces.forEach(q => { if (q !== h && onGround(q) && !(use3D() && (ridingOnHand(q) || Scene3D.standing?.(q))) && Math.hypot(q.pos.x - h.pos.x, q.pos.y - h.pos.y) < q.bound + h.bound && sepVec(piecePts(q), P)) h.holdLevel = Math.max(h.holdLevel, (q.base || 0) + 1); }); } }
   pieces.forEach((p, i) => {
     p.base = 0; if (!onGround(p) || (use3D() && Scene3D.dropPose && blockDropping(p))) return;
     const P = piecePts(p);
@@ -1443,6 +1524,90 @@ function drawSeamLight(now) { // call with the logo's transform already applied
   }
   ctx.restore();
 }
+// ---- The ending: rise and slam (2026-12-06, Eli) ----
+let rise = null, endRipplesAt = null, endLockUntil = 0, endRipples = [], chordRun = null; // chordRun: the final chord playing { inst, dsp, ref, t0, endAt, last }
+function startRise(now) { // the last piece is in
+  pieces.forEach(p => { p.riseTo = CONFIG.riseT * (1 + (Math.random() * 2 - 1) * CONFIG.riseSpread); p.riseFrac = 0; });
+  rise = { start: now, slamAt: null, slammed: false };
+  phase = 'rising'; phaseStart = now;
+  shakeScreen(CONFIG.shakeJumpPx, CONFIG.shakeJumpMs);
+}
+function riseUpdate(now) { // how far up each piece is (p.riseFrac: 0 = in place, 1 = its full height); the 3D draws them there
+  const slamAt = rise.slamAt ?? rise.start + CONFIG.riseFallbackMs, fallFrom = slamAt - CONFIG.slamMs;
+  let f;
+  if (now >= fallFrom) { const u = Math.min((now - fallFrom) / CONFIG.slamMs, 1); f = 1 - u * u; } // the slam: speeding up as it falls
+  else { const u = Math.min((now - rise.start) / CONFIG.riseUpMs, 1); f = 1 - Math.pow(1 - u, 3); } // straight up, fast, slowing at the top
+  // their buzz speeds up toward the chord: its own clock, running faster and faster
+  const k = Math.min(Math.max((now - rise.start) / Math.max(fallFrom - rise.start, 1), 0), 1), dt = Math.min(now - (rise.last ?? now), 100); rise.last = now;
+  rise.clock = (rise.clock ?? now) + dt * (1 + (CONFIG.riseVibSpeedUp - 1) * k * k);
+  const sec = rise.clock / 1000, bobIn = Math.min((now - rise.start) / 600, 1);
+  pieces.forEach(p => { // each drifts out from the center as it rises, and bobs on its own
+    const d = Math.hypot(p.slot.x, p.slot.y) || 1, out = CONFIG.riseOut * k * f; // (k: how close the chord is; f: back in as they slam)
+    p.riseFrac = f; p.pos = { x: p.slot.x + p.slot.x / d * out, y: p.slot.y + p.slot.y / d * out }; p.angle = 0;
+    p.riseBob = now >= fallFrom ? 0 : CONFIG.riseBob * bobIn * tremor(sec * 0.35, p.id * 17 + 5);
+  });
+  if (!finalRun && now >= slamAt) slamDown(now); // (no final layer to time it by)
+}
+function slamDown(now) { // on the final chord: down into place, whole
+  if (!rise || rise.slammed) return; rise.slammed = true;
+  pieces.forEach(p => { p.riseFrac = 0; p.riseBob = 0; p.pos = { ...p.slot }; p.angle = 0; });
+  phase = 'done'; phaseStart = now; settle(now); shakeScreen(CONFIG.shakeSlamPx, CONFIG.shakeSlamMs);
+  chordStart(now);
+  endRipplesAt = now; endRipples = [{ t0: now, s: 1 }]; // the first, full strength, on the hit
+  let chordMs = 0; try { const o = {}, r = AUDIO.desc.chord.getLength(o); chordMs = typeof r === 'number' ? r : o.val || 0; } catch (e) {}
+  if (chordRun) chordRun.endAt = now + (chordMs || 8000);
+  endLockUntil = now + Math.max(chordMs, CONFIG.endLockMinMs, CONFIG.endRippleMs);
+}
+function chordStart(now) { // the final chord: kept hold of (not fire-and-forget) so we can hear how loud it is as it rings out
+  chordStop();
+  const d = AUDIO.system && AUDIO.desc.chord; if (!d) return;
+  try { const inst = d.createInstance(); inst.start(); AUDIO.system.update(); chordRun = { inst, dsp: null, ref: 0, t0: now, endAt: now + 8000, last: now }; } catch (e) { chordRun = null; }
+}
+function chordStop() { if (!chordRun) return; try { chordRun.inst.release(); } catch (e) {} chordRun = null; } // (release: it plays on to its end, then FMOD frees it)
+function chordLevel(now) { // how loud the chord is now, 0..1 (1 = its loudest so far; 0 = endRippleFloorDb below that, or less). null: can't tell
+  const c = chordRun; if (!c) return null;
+  try {
+    if (!c.dsp) { const cg = c.inst.getChannelGroup(); if (!cg) return null; c.dsp = cg.getDSP(AUDIO.FMOD.CHANNELCONTROL_DSP_HEAD); c.dsp.setMeteringEnabled(true, true); return null; }
+    const info = c.dsp.getMeteringInfo(null, null)?.outputInfo; let rms = 0; // (after its own fade)
+    for (let i = 0; i < (info?.numchannels || 0); i++) rms = Math.max(rms, info.rmslevel[i]);
+    c.ref = Math.max(c.ref, rms); if (!(c.ref > 0)) return null;
+    const db = 20 * Math.log10(Math.max(rms, 1e-7) / c.ref);
+    return Math.min(Math.max(1 + db / CONFIG.endRippleFloorDb, 0), 1);
+  } catch (e) { return null; }
+}
+function drawEndRipples(now, look) { // ghost copies of the logo's trapezoid, out from it on the chord to past the screen's edges, for as long as it rings
+  if (endRipplesAt === null || phase !== 'done') return;
+  // a new ripple every endRippleGapMs while the chord rings, as strong as it is loud (if it can't be heard: fading out over its length instead)
+  if (chordRun && now < chordRun.endAt && now - chordRun.last >= CONFIG.endRippleGapMs * (1 + (CONFIG.endRippleGapSlow - 1) * (1 - (chordRun.s ?? 0.8) / 0.8))) {
+    chordRun.last = now;
+    const lv0 = chordLevel(now), lv = lv0 === null ? null : Math.pow(lv0, CONFIG.endRippleFadePow), s = 0.8 * (lv ?? Math.pow(Math.max(1 - (now - chordRun.t0) / (chordRun.endAt - chordRun.t0), 0), 2));
+    chordRun.s = s; // (the next one waits longer, the fainter this one was)
+    if (s > 0.02) endRipples.push({ t0: now, s }); else if (now - chordRun.t0 > 1500) chordRun.endAt = now; // faded away: no more
+  }
+  const T = CONFIG.blockThick * R, D = CONFIG.cam3dDist * H, k = D / (D + T), oy = (CONFIG.camTilt || 0) * T; // on the ground, as the 3D sees it
+  const reach = Math.max(...[[0, 0], [W, 0], [0, H], [W, H]].map(([x, y]) => Math.hypot(x - C.x, y - C.y))), edge = Math.min(...TRAP.map((q0, i) => { const q1 = TRAP[(i + 1) % 4]; return Math.abs((q1.x - q0.x) * q0.y - (q1.y - q0.y) * q0.x) / Math.hypot(q1.x - q0.x, q1.y - q0.y); }));
+  const sMax = (reach + 40) / (edge * R * k * (1 - CONFIG.endRippleWobble)); // big enough that even its nearest side gets past the farthest corner
+  const sec = (now - endRipplesAt) / 1000, N = 24; // points along each side
+  endRipples = endRipples.filter(r => now - r.t0 < CONFIG.endRippleMs);
+  ctx.save();
+  endRipples.forEach((r, j) => {
+    const t = (now - r.t0) / CONFIG.endRippleMs; if (t < 0) return;
+    const sc = 1 + (sMax - 1) * (1 - Math.pow(1 - t, 1.4)), a = CONFIG.endRippleOpacity * r.s * Math.pow(1 - t, 1.5);
+    const path = new Path2D(), w = CONFIG.endRippleWobble, wt = sec * CONFIG.endRippleWobbleHz * 2 * Math.PI, jj = (r.t0 / CONFIG.endRippleGapMs) % 97; // (each its own wobble)
+    for (let e = 0; e < 4; e++) for (let i = 0; i < N; i++) { // round the trapezoid; each point pushed in or out a little, the bumps drifting
+      const q0 = TRAP[e], q1 = TRAP[(e + 1) % 4], u = i / N, th = (e + u) / 4 * 2 * Math.PI;
+      const n = w * (0.5 * Math.sin(2 * th + 1.7 * jj + wt) + 0.3 * Math.sin(3 * th - 0.9 * jj - 1.3 * wt + 2) + 0.2 * Math.sin(5 * th + 2.3 * jj + 1.9 * wt + 4));
+      const f = sc * k * R * (1 + n), x = C.x + (q0.x + (q1.x - q0.x) * u) * f, y = C.y + oy * k + (q0.y + (q1.y - q0.y) * u) * f;
+      e || i ? path.lineTo(x, y) : path.moveTo(x, y);
+    }
+    path.closePath();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.lineJoin = 'round';
+    ctx.fillStyle = `rgba(${look.ink},${a * CONFIG.endRippleFill * (1 - t)})`; ctx.fill(path);
+    ctx.strokeStyle = `rgba(${look.ink},${a})`; ctx.lineWidth = CONFIG.endRippleLinePx; ctx.stroke(path);
+  });
+  ctx.restore();
+  if (!endRipples.length && !(chordRun && now < chordRun.endAt)) endRipplesAt = null;
+}
 function settle(now) { // the logo has stitched together and lands
   settleStart = now; seamStart = now;
   shakeScreen(CONFIG.shakeSettlePx, CONFIG.shakeSettleMs);
@@ -1501,7 +1666,7 @@ function pieceDraw(it, look) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.translate(s.x, s.y); ctx.rotate(ang); ctx.scale(sc, sc);
   ctx.save();
-  if (p.clicked && (phase === 'play' || phase === 'snapping')) p.gapClips.forEach(c => ctx.clip(c, 'evenodd')); // clicked in: same gaps as the starting logo
+  if (p.clicked && (phase === 'play' || phase === 'snapping' || phase === 'rising')) p.gapClips.forEach(c => ctx.clip(c, 'evenodd')); // clicked in: same gaps as the starting logo
   ctx.globalAlpha = a;
   ctx.fillStyle = `rgb(${look.ink})`; ctx.fill(p.shape);
   ctx.globalAlpha = 1;
@@ -1530,7 +1695,7 @@ function draw(now) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.globalAlpha = 1;
   ctx.fillStyle = look.bg; ctx.fillRect(0, 0, W, H);
   gridDraw(dt, look);
-  drawShock(now, look); drawImpacts(now, look);
+  drawShock(now, look); drawImpacts(now, look); drawEndRipples(now, look);
   const s3 = use3D();
   ctxTop.setTransform(1, 0, 0, 1, 0, 0); ctxTop.clearRect(0, 0, topCanvas.width, topCanvas.height); ctxTop.setTransform(dpr, 0, 0, dpr, 0, 0);
 
@@ -1593,11 +1758,12 @@ function draw(now) {
         if (dp.z < Tk * 0.6 && dp.up > 0.8 && distToSlot(p) <= clickInDist() * CONFIG.fallInReach && Math.abs(an) <= CONFIG.fallInMaxDeg * Math.PI / 180
             && (dp.z < Tk * 0.4 || slotOverlap(p) >= CONFIG.fallInOverlap) && !slotBlocked(p)) {
           Scene3D.seat?.(p, CONFIG.fallInPullMs);
-          p.clicked = true; p.armed = false; p.pos = { ...p.slot }; p.angle = 0; p.goal = { ...p.slot }; p.vel = null; layerStart(p); checkPlaced(p);
+          p.clicked = true; p.armed = false; p.wrongAt = 0; p.checkWrong = false; p.wrongPending = false; p.pos = { ...p.slot }; p.angle = 0; p.goal = { ...p.slot }; p.vel = null; layerStart(p); checkPlaced(p); // (no red flash once it's sliding in)
           window.clatterHit?.(1, 1, 0, CONFIG.stackClatterVolume);
           setTimeout(() => { playOneShot('dropIn'); shakeScreen(CONFIG.shakeClickInPx, CONFIG.shakeClickInMs); }, CONFIG.fallInPullMs);
           return;
         }
+        if (p.wrongPending && dp.done) { p.wrongPending = false; p.wrongAt = performance.now(); playOneShot('wrong'); } // came to rest without sliding in: "not here" after all
         trackVelocity(p, dt); return;
       }
       if (p.goal) {
@@ -1633,7 +1799,8 @@ function draw(now) {
       updateTilt(p, dt, held && !p.clicked);
     });
     stackLevels();
-  } else if (phase === 'snapping') { // the cracks stitch shut, one piece a moment after another
+  } else if (phase === 'rising') { riseUpdate(now);
+  } else if (phase === 'snapping') { // (no longer used: the cracks stitched shut, one piece a moment after another)
     const el = now - phaseStart; let all = true;
     pieces.forEach(p => {
       const t = Math.min(Math.max((el - (p.delay || 0)) / CONFIG.snapMs, 0), 1), e = easeInOut(t);
@@ -1678,20 +1845,28 @@ function draw(now) {
       p.lift += ((held ? 1 : 0) - p.lift) * (1 - Math.exp(-dt / ((held ? CONFIG.liftUpMs : CONFIG.liftDownMs) / 3)));
       if (phase === 'exploding') p.lift = p.air || 0; // in the air at the explosion: lifted shadow
       // vibrate while its music plays (held, or clicked in), fading in and out like its layer
-      const playing = phase === 'play' && (held || p.clicked);
+      const playing = (phase === 'play' && (held || p.clicked)) || phase === 'rising'; // (and all of them as they rise at the end)
       p.vib = p.vib || 0;
       p.vib = playing ? Math.min(p.vib + dt / AUDIO.layerFadeInMs, 1) : Math.max(p.vib - dt / AUDIO.layerFadeOutMs, 0);
       if (p.vib > 0 && CONFIG.vibratePx > 0) {
         // follows its own track: louder = stronger, with an extra kick on a loud hit. An uneven, organic tremor rather than a steady buzz.
         // clicked-in pieces all buzz together (same motion), so the cracks between them stay the same width
         const lvl = p.clicked ? groupLvl : (meter[p.id]?.env || 0), hit = p.clicked ? groupHit : (meter[p.id]?.hit || 0);
-        const seed = p.clicked ? 1 : p.id * 10 + 3;
+        const seed = p.clicked && phase !== 'rising' ? 1 : p.id * 10 + 3; // rising at the end: each buzzes on its own (2026-12-06, Eli)
         const a = p.vib * (CONFIG.vibratePx * (CONFIG.vibrateQuiet + (1 - CONFIG.vibrateQuiet) * lvl) + CONFIG.vibrateHitPx * hit);
-        const ox = a * tremor(now / 1000, seed), oy = a * tremor(now / 1000, seed + 50); s.x += ox; s.y += oy; p.vibOff = { x: ox, y: oy }; // (the physics leaves this buzz out: Scene3D liveStep)
+        const vt = phase === 'rising' && rise?.clock ? rise.clock / 1000 : now / 1000; // (rising: the clock that speeds up toward the chord)
+        const ox = a * tremor(vt, seed), oy = a * tremor(vt, seed + 50); s.x += ox; s.y += oy; p.vibOff = { x: ox, y: oy }; // (the physics leaves this buzz out: Scene3D liveStep)
       } else p.vibOff = null;
-      if (phase === 'cracking' && CONFIG.crackVibratePx > 0) { // from the first click (as the cracks form) until the second: the whole logo trembles together
-        const since = crackStart === null ? 0 : performance.now() - crackStart, a = CONFIG.crackVibratePx * Math.min(Math.max(since / CONFIG.crackVibrateInMs, 0), 1);
-        s.x += a * tremor(now / 1000, 1); s.y += a * tremor(now / 1000, 51);
+      if (phase === 'cracking' && CONFIG.crackVibratePx > 0) { // from the first click (as the cracks form) until the second: each piece trembles on its own and knocks against the walls
+        const tnow = performance.now(), since = crackStart === null ? 0 : tnow - crackStart, a = CONFIG.crackVibratePx * Math.min(Math.max(since / CONFIG.crackVibrateInMs, 0), 1);
+        const ks = CONFIG.crackKnockShare, [g0, g1] = CONFIG.crackKnockGapMs, seed = p.id * 13 + 1;
+        if (!p.knock || tnow > p.knock.next) { // a new knock: out toward the logo's edge (away from its middle), give or take
+          const d = Math.hypot(p.slot.x, p.slot.y) || 1, ang = Math.atan2(p.slot.y / d, p.slot.x / d) + (Math.random() - 0.5) * 1.6;
+          p.knock = { t: tnow, dx: Math.cos(ang), dy: Math.sin(ang), k: 0.6 + 0.4 * Math.random(), next: tnow + g0 + Math.random() * (g1 - g0) };
+        }
+        const u = (tnow - p.knock.t) / CONFIG.crackKnockMs, bump = u < 1 ? Math.sin(Math.PI * u) * p.knock.k : 0; // out and back
+        s.x += a * ((1 - ks) * tremor(now / 1000, seed) + ks * 2 * bump * p.knock.dx);
+        s.y += a * ((1 - ks) * tremor(now / 1000, seed + 50) + ks * 2 * bump * p.knock.dy);
       }
       let a;
       if (phase === 'play') {
@@ -1783,7 +1958,7 @@ canvas.addEventListener('pointerdown', e => {
     if (crackK() >= 1 && outlineContains(L.x, L.y)) { startLock(e); explodeNow(); }
     return;
   }
-  if (phase === 'done') { restart(); return; }
+  if (phase === 'done') { if (performance.now() >= endLockUntil) restart(); return; } // (not until the chord has rung out and the ripples are gone)
   if (phase === 'exploding' && flight3d) { // a piece that has landed can be grabbed while others are still in the air; they carry on in the live physics
     const q = pointer(e), hit = pieceAt(q.x, q.y, touchInput ? CONFIG.touchGrabPx : 0), el = performance.now() - phaseStart;
     if (!hit || !Scene3D.landed(hit, el)) return;
@@ -1798,7 +1973,7 @@ canvas.addEventListener('pointerdown', e => {
   if (!p) return;
   const L = toLogo(pt.x, pt.y);
   drag = { piece: p, off: { x: p.pos.x - L.x, y: p.pos.y - L.y }, id: e.pointerId, lift: touchInput ? CONFIG.touchLiftPx : 0 }; // (by touch: the piece glides up above the finger once it moves)
-  p.slideOff = null; p.wrongAt = 0; p.checkWrong = false; if (use3D()) Scene3D.pickedUp?.(p); // anything leaning on the others falls again
+  p.slideOff = null; p.wrongAt = 0; p.checkWrong = false; p.wrongPending = false; if (use3D()) Scene3D.pickedUp?.(p); // anything leaning on the others falls again
   playOneShot('pickUp');
   layerStart(p);
   pieces.splice(pieces.indexOf(p), 1); pieces.push(p); // bring to front
@@ -1830,7 +2005,7 @@ canvas.addEventListener('pointermove', e => {
   } else if (phase === 'play') {
     canvas.style.cursor = pieceAt(pt.x, pt.y) ? 'grab' : 'default';
   } else {
-    canvas.style.cursor = ((phase === 'intro' || phase === 'cracking') && outlineContains(...Object.values(toLogo(e.clientX, e.clientY)))) || phase === 'done' ? 'pointer' : 'default';
+    canvas.style.cursor = ((phase === 'intro' || phase === 'cracking') && outlineContains(...Object.values(toLogo(e.clientX, e.clientY)))) || (phase === 'done' && performance.now() >= endLockUntil) ? 'pointer' : 'default';
   }
 });
 
@@ -1858,19 +2033,18 @@ function endDrag(e) {
     const overLogo = !!sepVec(TRAP, piecePts(p)) || piecePts(p).some(v => inPoly(TRAP, v.x, v.y)); // over the logo's pocket: it may fall in
     if (onOther || overLogo) { if (!(use3D() && Scene3D.drop(p))) slideOff(p); } // on top of another or over the pocket: it falls for real (tips off, into the gap, leans, or rests on top)
   }
-  else { if (use3D()) Scene3D.released?.(p); playOneShot('dropIn'); shakeScreen(CONFIG.shakeClickInPx, CONFIG.shakeClickInMs); } // hovering over its spot: drops into it
+  else { p.pos = { ...p.slot }; p.angle = 0; p.goal = { ...p.slot }; p.vel = null; if (use3D()) Scene3D.released?.(p); playOneShot('dropIn'); shakeScreen(CONFIG.shakeClickInPx, CONFIG.shakeClickInMs); } // hovering over its spot: drops straight into it (at once: 2026-12-06, Eli: "instantly fall into the place when release mouse instead of gingerly fall in")
   canvas.style.cursor = 'grab';
   checkPlaced(p);
 }
 function checkPlaced(p) {
   p.placed = p.clicked; // only counts in its own slot
   if (phase === 'play' && pieces.every(q => q.placed)) {
-    const shuffled = [...pieces].sort(() => Math.random() - 0.5);
-    pieces.forEach(q => { q.snapFrom = { ...q.pos }; q.snapAngle = q.angle; q.delay = shuffled.indexOf(q) * CONFIG.stitchStaggerMs; q.gapE = undefined; });
-    phase = 'snapping'; phaseStart = performance.now();
+    // (was: the cracks stitched shut at once. Now they rise, cracks showing, and come together on the final chord: 2026-12-06, Eli)
     endLock(); // logo is back together: hand back the real cursor
     playOneShot('stitch');
-    musicEnd(phaseStart);
+    startRise(performance.now());
+    musicEnd(performance.now());
   }
 }
 canvas.addEventListener('pointerup', endDrag);
@@ -1886,7 +2060,7 @@ function restart() {
   pieces.forEach(p => { p.pos = { ...p.slot }; p.angle = 0; p.placed = false; p.clicked = false; p.goal = null; p.slideOff = null; p.base = 0; p.wasInside = undefined; p.lastTarget = undefined; p.fadeOff = 0; p.gapClips = makeGapClips(p, 1); p.gapE = undefined; p.vel = null; p.sv = null; p.prevPos = null; p.tilt = 0; p.tiltV = 0; p.lift = 0; p.vib = 0; p.presses = null; });
   flight3d = false; window.Scene3D?.reset();
   frags.length = 0; ghosts.length = 0; shockStart = null; seamStart = null; settleStart = null; buildGrid();
-  phase = 'intro'; crackStart = null;
+  phase = 'intro'; crackStart = null; rise = null; endRipplesAt = null; endLockUntil = 0; endRipples = []; chordStop();
 }
 
 function toggleLook() { CONFIG.look = CONFIG.look === 'light' ? 'dark' : 'light'; document.body.style.background = LOOKS[CONFIG.look].bg; const cv = document.getElementById('cover'); if (cv) cv.style.background = LOOKS[CONFIG.look].bg; updateKeys(); }
