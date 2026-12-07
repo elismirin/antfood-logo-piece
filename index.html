@@ -60,6 +60,7 @@ const CONFIG = {
   phoneMaxSide: 700,          // a screen whose smaller side is under this (px) counts as a phone...
   logoRadiusPhone: 0.27,      // ...and its logo is this big instead (about 1.7×), so the pieces are big enough for a finger; the pieces scatter into the space above and below
   touchLiftPx: 55,            // dragging by touch: the piece floats this far above the fingertip, so the finger doesn't hide it or its spot
+  touchLiftMs: 800,           // ...floating up there slowly over this long after it's picked up, instead of jumping (2026-12-07, Eli)
   touchGrabPx: 16,            // a touch this close outside a piece still grabs it
   touchClickInScale: 1.4,     // by touch, the click-in distance is this much more forgiving
   blackThresholdPx: 3,        // STRICT: within this of its slot, a piece turns fully black
@@ -113,12 +114,16 @@ const CONFIG = {
   finalGrow: 1,               // (was 1.25: the finished logo slowly grew over the final layer; off: 2026-12-06, Eli)
   // The ending (2026-12-06, Eli): last piece in → the pieces jump up a little with a big shake, then rise through the final loop, cracks still
   // showing, each to its own height, buzzing; on the final chord they slam down (a bigger shake) and ripples of the logo run out to the edges
-  riseT: 4,                   // how high they rise, block-thicknesses (a held piece is held at liftHeight: 1; was 2, then twice as high: 2026-12-06, Eli)...
-  riseSpread: 0.3,            // ...each piece a random amount higher or lower, up to this share (so you can see them rise apart; was 0.12, more variance: 2026-12-06, Eli)
+  riseT: 5.5,                 // how high they've risen by the chord, on average, block-thicknesses (a held piece is held at liftHeight: 1; was 2, then 4, reached at the jump)...
+  riseSpread: 0.55,           // ...spread evenly from this share lower to this share higher, in a random order (2.5 to 8.5): clearly uneven by the end
+                              // (was 0.3, each random: 2026-12-07, Eli: "they should be more unevenly vertically lifted by the end of it")
+  riseJumpT: 1.5,             // the jump the moment the last piece clunks in: this high (block-thicknesses), all about the same; then they climb on to their heights through
+                              // the final loop (2026-12-07, Eli: "the insta lift is too much, and the actual amount they move after it is too little")
+  riseJumpSpread: 0.15,       // ...each jump this share higher or lower
   riseOut: 0.15,              // ...and drifting out from the logo's center: none at the jump, spreading gradually to this far just before the chord (logo units;
                               // was 0.06, reached with the rise. 2026-12-07, Eli: "gradually spread apart more as it gets closer to final chord")
   riseBob: 0.12,              // ...each bobbing up and down on its own by this much (block-thicknesses), so they don't move together
-  riseUpMs: 700,              // last piece in: they all shoot straight up to their heights this fast, the moment it clunks in, then hover there buzzing until the chord
+  riseUpMs: 700,              // last piece in: they all shoot straight up to riseJumpT this fast, the moment it clunks in, then hover there buzzing until the chord
                               // (2026-12-07, Eli: "immediately rise up as soon as the last one clunks in, so therye almost jumping up, na dhave them rise fast".
                               // Was: a small jump, 15% of the way, then a slow rise through the whole final loop)
   riseVibSpeedUp: 3,          // their buzz gets faster as the chord gets closer: up to this many times its normal speed just before it (2026-12-07, Eli)
@@ -140,12 +145,14 @@ const CONFIG = {
   // as they go (2026-12-06, Eli). (Was: a thick glowing line of the whole logo, circle and all)
   endRippleFill: 0.12, endRippleLinePx: 1.5, // see-through fill (share of the strength), and the edge line
   endRippleWobble: 0.035, endRippleWobbleHz: 0.6, // how far the outline wanders in and out (share of its size), and how fast it shifts
-  endLockMinMs: 4000,         // after the slam, a click restarts only once the chord has rung out (at least this long) and the last ripple is gone
+  endLockMinMs: 4000,         // after the slam, a click restarts only once the chord has rung out (at least this long) and the last ripple is gone...
+  endRestartAfterRipplesMs: 1000, // ...or this long after the last ripple is gone, even with the chord still ringing (2026-12-07, Eli)
   pulseEaseInMs: 1500,        // grows gently from still to the full pulse
   introGap3dPx: 9,           // the same cracks with the 3D blocks: wider, since the blocks' sides fill in part of the gap
   loopsStartAfterMs: 250,     // (not used now: the loops start when the first piece is picked up, 2026-12-04, Eli)
   showPrompt: false,          // the "Click the logo" words under the logo at the start (off: 2026-12-04, Eli)
-  loadMaxWaitMs: 12000,       // the page fades in once everything's loaded, or after this long whatever happens (2026-12-05, Eli)
+  loadAudioStallMs: 20000,   // ...but it waits for the sound as long as it keeps arriving (see loadCheck)
+  loadMaxWaitMs: 12000,       // the page fades in once everything's loaded, or after this long without the 3D throw (2026-12-05, Eli)
   loadFadeMs: 900,            // ...over this long (also the #cover transition in the style)
   loadFaintOpacity: 0.12,     // while loading: the logo shows this faint (see-through, clearly not ready)...
   loadFinishMs: 350,          // ...filling in solid from the circle outward as things load; once all's in, the rest fills in over about this long, then the fade
@@ -638,27 +645,45 @@ if (CONFIG.cutSet === 6) AUDIO.events.mini3 = null; // the 6-piece cut doesn't u
 // iPhone (2026-12-04, Eli: plays only with the ringer on): ask for "playback" audio, like a music app, so the silent switch
 // doesn't mute it (iOS 17 and later; older iPhones ignore this). Must be set before the audio starts.
 try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
+// FMOD builds its audio output only on the first click: it wakes the browser's audio, THEN loads and compiles its audio-processing script,
+// and only then can any sound play. Quick on a fast computer, but on slower ones that's a noticeable gap between the click and the crack
+// sound (2026-12-07, Eli: "on other computers theres still a delay between the first click and the crack sound starting"). So load and
+// compile that script now, while the page loads (allowed before any click), and hand FMOD the finished one when it asks on the click:
+// the click then only has to wake the audio.
+function prewarmOutput(F) {
+  try {
+    if (/[?&]nowarm\b/.test(location.search)) return; // (?nowarm: the old way, for comparing)
+    const c = F.mContext, aw = c && c.audioWorklet, url = F.mUrl; if (!aw || !aw.addModule || !url || aw._prewarmed) return;
+    const orig = aw.addModule.bind(aw), ready = orig(url); aw._prewarmed = true;
+    ready.then(() => { AUDIO.workletReadyAt = performance.now(); }, e => { console.warn('FMOD: early audio setup failed, it will set up on the click', e); });
+    // FMOD's own call on the click gets the one already loaded (or, if that failed, a fresh try). FMOD then makes its output and only
+    // checks every 50 ms whether it's there to plug it in: plug it in straight away instead (the instant after FMOD makes it)
+    const plugIn = () => { try { if (F.mWorkletNode && !F.mWorkletNodeConnected) { F.mWorkletNode.connect(c.destination); F.mWorkletNodeConnected = true; } } catch (e) {} };
+    aw.addModule = (u, o) => (u === url ? ready.catch(() => orig(u, o)) : orig(u, o)).then(r => { setTimeout(plugIn, 0); return r; });
+  } catch (e) { console.warn('FMOD: early audio setup', e); }
+}
 async function initAudio() {
   try {
     const createFMOD = (await import('./fmod/fmodstudio.js')).default;
     const FMOD = await createFMOD({ INITIAL_MEMORY: 64 * 1024 * 1024, window }); // FMOD unlocks audio on the first click
-    AUDIO.load.engine = true;
+    AUDIO.load.engine = true; AUDIO.load.lastProgress = performance.now();
     const sys = FMOD.Studio_System_Create(), core = sys.getCoreSystem();
     core.setDSPBufferSize(AUDIO.bufferSize, 2); // smaller = less delay, but too small can crackle
     core.setSoftwareFormat(48000, FMOD.SPEAKERMODE_STEREO, 0);
     try { core.setStreamBufferSize(256 * 1024, FMOD.TIMEUNIT_RAWBYTES); } catch (e) {} // more for any streaming sound to play from (a starved stream repeats a sliver: buzzing)
     sys.initialize(1024, FMOD.STUDIO_INIT_NORMAL, FMOD.INIT_NORMAL, null);
+    prewarmOutput(FMOD);
     document.addEventListener('visibilitychange', () => { if (document.hidden) core.mixerSuspend(); else { core.mixerResume(); unlockAudio(); } });
-    for (const b of AUDIO.banks) { // no-store: always get the latest build
-      const data = await fetch(AUDIO.bankDir + b, { cache: 'no-store' }).then(async r => { // read in chunks, counting, for the loading logo's fill
+    for (const b of AUDIO.banks) { // no-cache: the browser keeps a copy but checks it's still the latest build each time (only downloads it again if it changed; was no-store, a fresh 5.7 MB every visit. 2026-12-07)
+      const data = await fetch(AUDIO.bankDir + b, { cache: 'no-cache' }).then(async r => { // read in chunks, counting, for the loading logo's fill
         if (!r.ok) throw new Error(b + ' not found');
         const total = +r.headers.get('content-length') || 0; if (total) AUDIO.load.total[b] = total;
         if (!r.body || !total) return r.arrayBuffer();
         const reader = r.body.getReader(), buf = new Uint8Array(total); let at = 0;
-        for (;;) { const { done, value } = await reader.read(); if (done) break; if (at + value.length > total) return null; buf.set(value, at); at += value.length; AUDIO.load.got[b] = at; }
+        for (;;) { const { done, value } = await reader.read(); if (done) break; if (at + value.length > total) return null; buf.set(value, at); at += value.length; AUDIO.load.got[b] = at; AUDIO.load.lastProgress = performance.now(); }
         return at === total ? buf.buffer : null;
-      }) || await fetch(AUDIO.bankDir + b, { cache: 'no-store' }).then(r => r.arrayBuffer()); // (size didn't match what the server said: plain download)
-      AUDIO.load.got[b] = AUDIO.load.total[b] = data.byteLength;
+      }) || await fetch(AUDIO.bankDir + b, { cache: 'no-cache' }).then(r => r.arrayBuffer()); // (size didn't match what the server said: plain download)
+      AUDIO.load.got[b] = AUDIO.load.total[b] = data.byteLength; AUDIO.load.lastProgress = performance.now();
       sys.loadBankMemory(data, data.byteLength, FMOD.STUDIO_LOAD_MEMORY, FMOD.STUDIO_LOAD_BANK_NORMAL);
     }
     for (const [key, path] of Object.entries(AUDIO.events)) {
@@ -859,6 +884,9 @@ function onHit(id, now, strength = 1) {
     // a loud hit on the piece in hand's track: whatever sits on it gets knocked, in time with the music (2026-12-04, Eli)
     if (p && drag?.piece === p && p.vib > 0.5 && strength >= CONFIG.jostleMinStrength && now - (p.lastJostle || 0) >= CONFIG.jostleGapMs && use3D()) { p.lastJostle = now; Scene3D.jostle?.(strength); }
     if (p && p.vib > 0.5) ghosts.push({ piece: p, start: now, strength, pos: { ...p.pos }, angle: p.angle, light: p.clicked }); // light once locked in; flat gray while dragged // stays where the hit happened
+  } else if (phase === 'rising') { // the ending: each piece still pulses its own echo on its track's hits, up where it is (2026-12-07, Eli)
+    const p = pieces.find(q => q.id === id);
+    if (p && p.vib > 0.5) ghosts.push({ piece: p, start: now, strength, pos: { ...p.pos }, angle: p.angle, light: true, up: true });
   } else if (phase === 'done' && (layerVol[id] || 0) > 0.5) {
     if (!ghosts.some(g => !g.piece && now - g.start < CONFIG.hitGapMs)) ghosts.push({ piece: null, start: now, strength, light: true }); // the whole logo
   }
@@ -867,7 +895,7 @@ function onHit(id, now, strength = 1) {
 function drawGhosts(now, look, logoScale) {
   for (let i = ghosts.length - 1; i >= 0; i--) {
     const g = ghosts[i], t = (now - g.start) / CONFIG.ghostMs;
-    if (t >= 1 || t < 0 || (g.piece ? phase !== 'play' : phase !== 'done')) { ghosts.splice(i, 1); continue; }
+    if (t >= 1 || t < 0 || (g.piece ? phase !== (g.up ? 'rising' : 'play') : phase !== 'done')) { ghosts.splice(i, 1); continue; } // (g.up: echoes from the pieces as they rise at the end)
     const size = CONFIG.ghostScaleSoft + (CONFIG.ghostScale - CONFIG.ghostScaleSoft) * g.strength; // bigger hit = bigger ghost
     const grow = 1 + (size - 1) * ease(t), a = CONFIG.ghostOpacity * (1 - t);
     if (!g.light) { // flat gray copy (the earlier look), for pieces that aren't locked in
@@ -986,7 +1014,11 @@ function samplesLoaded() {
 function loadCheck() {
   const audioOk = AUDIO.status.startsWith('error') || (AUDIO.system && samplesLoaded());
   const sceneOk = window.Scene3D && (Scene3D.failed || (Scene3D.ok && Scene3D.planned()));
-  if ((audioOk && sceneOk) || performance.now() - loadStart > CONFIG.loadMaxWaitMs) {
+  // after loadMaxWaitMs it goes ahead without the 3D throw, but never without the sound while it's still coming in (a slow connection: the page
+  // used to open before the sound had loaded, and the first click's crack came late or not at all. 2026-12-07); only if the sound fails, or
+  // nothing more of it has arrived for loadAudioStallMs
+  const audioStuck = AUDIO.status.startsWith('error') || performance.now() - (AUDIO.load.lastProgress || loadStart) > CONFIG.loadAudioStallMs;
+  if ((audioOk && sceneOk) || (performance.now() - loadStart > CONFIG.loadMaxWaitMs && (audioOk || audioStuck))) {
     pageReady = true; pageReadyAt = performance.now(); try { window.getSelection()?.removeAllRanges(); } catch (e) {} // (the loading logo finishes its fill, then the cover fades: see loadDraw)
     setTimeout(() => { const cv = document.getElementById('cover'); if (cv && !loadFading) { loadFading = true; cv.classList.add('gone'); setTimeout(() => cv.remove(), CONFIG.loadFadeMs + 100); } }, CONFIG.loadFinishMs * 3); // (and if frames aren't being drawn, a tab in the background: fade anyway)
     return;
@@ -1527,23 +1559,25 @@ function drawSeamLight(now) { // call with the logo's transform already applied
 // ---- The ending: rise and slam (2026-12-06, Eli) ----
 let rise = null, endRipplesAt = null, endLockUntil = 0, endRipples = [], chordRun = null; // chordRun: the final chord playing { inst, dsp, ref, t0, endAt, last }
 function startRise(now) { // the last piece is in
-  pieces.forEach(p => { p.riseTo = CONFIG.riseT * (1 + (Math.random() * 2 - 1) * CONFIG.riseSpread); p.riseFrac = 0; });
+  const order = pieces.map((p, i) => [Math.random(), i]).sort((a, b) => a[0] - b[0]).map(x => x[1]), n = Math.max(pieces.length - 1, 1); // (heights spread evenly, shuffled)
+  pieces.forEach((p, i) => { p.riseTo = CONFIG.riseT * (1 + (order[i] / n * 2 - 1) * CONFIG.riseSpread); p.riseJump = CONFIG.riseJumpT * (1 + (Math.random() * 2 - 1) * CONFIG.riseJumpSpread); p.riseFrac = 0; });
   rise = { start: now, slamAt: null, slammed: false };
   phase = 'rising'; phaseStart = now;
   shakeScreen(CONFIG.shakeJumpPx, CONFIG.shakeJumpMs);
 }
 function riseUpdate(now) { // how far up each piece is (p.riseFrac: 0 = in place, 1 = its full height); the 3D draws them there
   const slamAt = rise.slamAt ?? rise.start + CONFIG.riseFallbackMs, fallFrom = slamAt - CONFIG.slamMs;
-  let f;
+  let f, fj = 1; // f: 1 until the slam takes them down; fj: the jump
   if (now >= fallFrom) { const u = Math.min((now - fallFrom) / CONFIG.slamMs, 1); f = 1 - u * u; } // the slam: speeding up as it falls
-  else { const u = Math.min((now - rise.start) / CONFIG.riseUpMs, 1); f = 1 - Math.pow(1 - u, 3); } // straight up, fast, slowing at the top
+  else { const u = Math.min((now - rise.start) / CONFIG.riseUpMs, 1); f = 1; fj = 1 - Math.pow(1 - u, 3); } // the jump: straight up, fast, slowing at the top
   // their buzz speeds up toward the chord: its own clock, running faster and faster
   const k = Math.min(Math.max((now - rise.start) / Math.max(fallFrom - rise.start, 1), 0), 1), dt = Math.min(now - (rise.last ?? now), 100); rise.last = now;
   rise.clock = (rise.clock ?? now) + dt * (1 + (CONFIG.riseVibSpeedUp - 1) * k * k);
   const sec = rise.clock / 1000, bobIn = Math.min((now - rise.start) / 600, 1);
   pieces.forEach(p => { // each drifts out from the center as it rises, and bobs on its own
-    const d = Math.hypot(p.slot.x, p.slot.y) || 1, out = CONFIG.riseOut * k * f; // (k: how close the chord is; f: back in as they slam)
-    p.riseFrac = f; p.pos = { x: p.slot.x + p.slot.x / d * out, y: p.slot.y + p.slot.y / d * out }; p.angle = 0;
+    const d = Math.hypot(p.slot.x, p.slot.y) || 1, out = CONFIG.riseOut * k * (now >= fallFrom ? f : fj); // (k: how close the chord is; f: back in as they slam)
+    const climb = 1 - Math.pow(1 - k, 1.4), h = Math.min(p.riseJump, p.riseTo) * fj + Math.max(p.riseTo - p.riseJump, 0) * climb; // the jump, then climbing on to its own height by the chord
+    p.riseFrac = f * h / p.riseTo; p.pos = { x: p.slot.x + p.slot.x / d * out, y: p.slot.y + p.slot.y / d * out }; p.angle = 0;
     p.riseBob = now >= fallFrom ? 0 : CONFIG.riseBob * bobIn * tremor(sec * 0.35, p.id * 17 + 5);
   });
   if (!finalRun && now >= slamAt) slamDown(now); // (no final layer to time it by)
@@ -1606,7 +1640,7 @@ function drawEndRipples(now, look) { // ghost copies of the logo's trapezoid, ou
     ctx.strokeStyle = `rgba(${look.ink},${a})`; ctx.lineWidth = CONFIG.endRippleLinePx; ctx.stroke(path);
   });
   ctx.restore();
-  if (!endRipples.length && !(chordRun && now < chordRun.endAt)) endRipplesAt = null;
+  if (!endRipples.length && !(chordRun && now < chordRun.endAt)) { endRipplesAt = null; endLockUntil = Math.min(endLockUntil, now + CONFIG.endRestartAfterRipplesMs); } // the last ripple's gone: a click or tap restarts a second later
 }
 function settle(now) { // the logo has stitched together and lands
   settleStart = now; seamStart = now;
@@ -1838,6 +1872,7 @@ function draw(now) {
     // clicked-in pieces move together, driven by all their tracks at once, so the cracks stay the same width
     const inIds = pieces.filter(q => q.clicked).map(q => q.id);
     const groupLvl = Math.max(0, ...inIds.map(id => meter[id]?.env || 0)), groupHit = Math.max(0, ...inIds.map(id => meter[id]?.hit || 0));
+    if (drag && drag.liftMax && drag.lift < drag.liftMax) dragGoal(); // (by touch: still floating up above the finger)
     const items = order.map(p => {
       const s = toScreen(p.pos), held = drag?.piece === p;
       // lift: shadow eases in while held, out when let go
@@ -1972,7 +2007,7 @@ canvas.addEventListener('pointerdown', e => {
   const p = pieceAt(pt.x, pt.y, touchInput ? CONFIG.touchGrabPx : 0);
   if (!p) return;
   const L = toLogo(pt.x, pt.y);
-  drag = { piece: p, off: { x: p.pos.x - L.x, y: p.pos.y - L.y }, id: e.pointerId, lift: touchInput ? CONFIG.touchLiftPx : 0 }; // (by touch: the piece glides up above the finger once it moves)
+  drag = { piece: p, off: { x: p.pos.x - L.x, y: p.pos.y - L.y }, id: e.pointerId, lift: 0, liftMax: touchInput ? CONFIG.touchLiftPx : 0, t0: null, pt }; // (by touch: once the finger moves, the piece floats up above it over touchLiftMs, carrying on even if the finger stops)
   p.slideOff = null; p.wrongAt = 0; p.checkWrong = false; p.wrongPending = false; if (use3D()) Scene3D.pickedUp?.(p); // anything leaning on the others falls again
   playOneShot('pickUp');
   layerStart(p);
@@ -1997,11 +2032,7 @@ canvas.addEventListener('pointermove', e => {
   }
   const pt = pointer(e);
   if (drag && e.pointerId === drag.id) {
-    const p = drag.piece, L = toLogo(pt.x, pt.y - drag.lift);
-    const raw = { x: L.x + drag.off.x, y: L.y + drag.off.y }; // where the pointer would put it
-    const d = Math.hypot(raw.x - p.slot.x, raw.y - p.slot.y);
-    if (p.clicked && d > scaled(CONFIG.clickOutPx)) { p.clicked = false; p.armed = false; playOneShot('clickOut'); } // pulled past its spot
-    const save = p.pos; p.pos = raw; clampOnScreen(p); p.goal = p.pos; p.pos = save;
+    drag.pt = { x: pt.x, y: pt.y }; if (drag.t0 === null) drag.t0 = performance.now(); dragGoal();
   } else if (phase === 'play') {
     canvas.style.cursor = pieceAt(pt.x, pt.y) ? 'grab' : 'default';
   } else {
@@ -2009,6 +2040,17 @@ canvas.addEventListener('pointermove', e => {
   }
 });
 
+// where the held piece should be: under the pointer (by touch: easing up to touchLiftPx above the finger). Called on each move, and each frame while it floats up
+function dragGoal() {
+  if (!drag || !drag.pt || drag.t0 === null) return;
+  const u = drag.liftMax ? Math.min((performance.now() - drag.t0) / CONFIG.touchLiftMs, 1) : 1;
+  drag.lift = drag.liftMax * (u < 0.5 ? 4 * u * u * u : 1 - Math.pow(2 - 2 * u, 3) / 2); // (eases in and out: starts gently, settles gently)
+  const p = drag.piece, pt = drag.pt, L = toLogo(pt.x, pt.y - drag.lift);
+  const raw = { x: L.x + drag.off.x, y: L.y + drag.off.y }; // where the pointer would put it
+  const d = Math.hypot(raw.x - p.slot.x, raw.y - p.slot.y);
+  if (p.clicked && d > scaled(CONFIG.clickOutPx)) { p.clicked = false; p.armed = false; playOneShot('clickOut'); } // pulled past its spot
+  const save = p.pos; p.pos = raw; clampOnScreen(p); p.goal = p.pos; p.pos = save;
+}
 function locked() { return document.pointerLockElement === canvas; }
 let vc = null; // the drawn cursor while the real one is hidden
 function pointer(e) { return vc && locked() ? vc : { x: e.clientX, y: e.clientY }; }

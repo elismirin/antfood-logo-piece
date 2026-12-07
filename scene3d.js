@@ -538,7 +538,8 @@ function syncGhosts(now, look, logoScale) {
     const t = Math.min(Math.max((now - g.start) / CONFIG.ghostMs, 0), 1), size = CONFIG.ghostScaleSoft + (CONFIG.ghostScale - CONFIG.ghostScaleSoft) * g.strength;
     const grow = 1 + (size - 1) * ease(t), a = (g.light || !g.piece ? CONFIG.ghostOpacity : CONFIG.ghostFlatOpacity) * (1 - t);
     o.fill.color.copy(ink); o.line.color.copy(ink); o.fill.opacity = a * CONFIG.ghost3dFill; o.line.opacity = a * CONFIG.ghost3dLine;
-    const z = T / 2 - (g.piece && !g.light ? 0 : pocketD(T)) + ease(t) * CONFIG.ghost3dRise * T;
+    if (g.up && o.z0 === undefined) o.z0 = blocks[g.piece.id] ? blocks[g.piece.id].full.position.z : T / 2; // (rising at the end: from where the piece is up in the air)
+    const z = (g.up ? o.z0 : T / 2 - (g.piece && !g.light ? 0 : pocketD(T))) + ease(t) * CONFIG.ghost3dRise * T;
     if (g.piece) { const s = toScreen(g.pos); o.group.position.set(s.x, -s.y, z); o.group.quaternion.copy(zq(g.angle)); o.group.scale.set(grow, grow, 1); }
     else { const k = grow * logoScale; o.group.position.set(C.x, -C.y, z); o.group.quaternion.identity(); o.group.scale.set(k, k, 1); }
   }
