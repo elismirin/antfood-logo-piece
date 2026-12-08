@@ -231,7 +231,7 @@ const CONFIG = {
   knockFriction: 0.3,         // ...how grippy
   knockMinSpeed: 0.3,         // ...and a knock this hard (m/s) or harder plays a clatter
   knockContact: 2,            // ...which clatter: 0 Face, 1 Edge, 2 Corner
-  knockVolume: 0.8,           // ...and how loud
+  knockVolume: 1.0,           // ...and how loud (was 0.8: +2 dB, 2026-12-08, Eli: pieces hitting each other 2 dB louder)
   heavyLandSpeed: 4.5,        // heavy landing: once a piece near the ground is moving slower than this (m/s, fastest point), the ground goes dead for it: no more hops, it just tips over and settles. Higher = sooner. 0 = off (2026-12-03, Eli)
   heavyFlatDeg: 8,             // ...and when its face meets the ground (within this many degrees of flat) it lands dead: no rocking, slide slowed
   heavySlide: 0.5,             // ...and keeps this much of its sideways slide
@@ -274,8 +274,9 @@ const CONFIG = {
   jostleMinStrength: 0.8, jostleSpeed: 0.45, jostleGapMs: 450, // (was 0.5 / 0.6 / no gap: tracks with steady noisy texture kept them hopping. 2026-12-04, Eli) // the piece in hand's music buzz doesn't shake what sits on it; only its track's loud hits (this strong, 0..1) knock it, up to this hard (m/s)
   pickUprightMs: 220,         // picked up while lying tipped or upside down: it turns upright in the hand over this long
   holdClearance: 0.6,         // held over other pieces, it floats this many block-thicknesses above them
-  stackClatterVolume: 1, stackClatterMinSpeed: 0.3, stackClatterFullSpeed: 1.2, // ...its knocks play the clatter, for knocks at least this hard (m/s), louder the harder: full (this loud vs the throw) from this hard on
+  stackClatterVolume: 1.26, stackClatterMinSpeed: 0.3, stackClatterFullSpeed: 1.2, // ...its knocks play the clatter, for knocks at least this hard (m/s), louder the harder: full (this loud vs the throw) from this hard on
   stackClatterGapMs: 150,     // ...and no more often than this per piece
+  // (stackClatterVolume 1 → 1.26, +2 dB, 2026-12-08, Eli: pieces hitting each other 2 dB louder)
   // (stackClatterVolume was 0.5: twice as loud now, about +6 dB, 2026-12-07, Eli: "make the clatter and plop sound that come from pieces touching eaxhcother louder")
   stackClatterFloor: 0.4,     // ...the softest knock or landing is still this share of full (it never goes silent: a piece slowly flopping onto its face still thuds. 2026-12-07, Eli)
   knockedClatterDb: 4,        // pieces moved by other pieces (not the one dropped): their knocks, landings and thuds this many dB louder (2026-12-07, Eli)
@@ -2096,7 +2097,7 @@ canvas.addEventListener('pointermove', e => {
   } else if (phase === 'play') {
     canvas.style.cursor = pieceAt(pt.x, pt.y) ? 'grab' : 'default';
   } else {
-    canvas.style.cursor = ((phase === 'intro' || phase === 'cracking') && outlineContains(...Object.values(toLogo(e.clientX, e.clientY)))) || (phase === 'done' && performance.now() >= endLockUntil) ? 'pointer' : 'default';
+    canvas.style.cursor = (phase === 'intro' || phase === 'cracking') && outlineContains(...Object.values(toLogo(e.clientX, e.clientY))) ? BIG_HAND : (phase === 'done' && performance.now() >= endLockUntil) ? 'pointer' : 'default';
   }
 });
 
@@ -2112,6 +2113,8 @@ function dragGoal() {
   const save = p.pos; p.pos = raw; clampOnScreen(p); p.goal = p.pos; p.pos = save;
 }
 function locked() { return document.pointerLockElement === canvas; }
+// a bigger pointing hand over the logo before the first click, so it reads clearly as clickable: drawn like the normal hand, 40 px (was a bolder 44 px one; 2026-12-08, Eli). Falls back to the normal hand
+const BIG_HAND = `url("data:image/svg+xml,<svg width='40' height='40' xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'><g stroke='%23000' stroke-width='2' stroke-linejoin='round' fill='%23000'><rect x='12' y='3' width='5.5' height='18' rx='2.75'/><rect x='17' y='12.5' width='5' height='9.5' rx='2.5'/><rect x='21.5' y='13.5' width='4.8' height='9' rx='2.4'/><rect x='25.8' y='15' width='4.5' height='8' rx='2.25'/><path d='M12 19 L30.3 19 L30.3 25 Q30.3 31 25 32 L17 32 Q14 32 12.5 29.5 L7 22 Q6 20 8 19.5 Q10 19 12 21.5 Z'/></g><g fill='%23fff'><rect x='12' y='3' width='5.5' height='18' rx='2.75'/><rect x='17' y='12.5' width='5' height='9.5' rx='2.5'/><rect x='21.5' y='13.5' width='4.8' height='9' rx='2.4'/><rect x='25.8' y='15' width='4.5' height='8' rx='2.25'/><path d='M12 19 L30.3 19 L30.3 25 Q30.3 31 25 32 L17 32 Q14 32 12.5 29.5 L7 22 Q6 20 8 19.5 Q10 19 12 21.5 Z'/></g><g stroke='%23000' stroke-width='0.9' stroke-linecap='round'><line x1='17.3' y1='17' x2='17.3' y2='21'/><line x1='21.8' y1='17.5' x2='21.8' y2='21.5'/><line x1='26' y1='18.5' x2='26' y2='22'/></g></svg>") 16 2, pointer`;
 let vc = null; // the drawn cursor while the real one is hidden
 function pointer(e) { return vc && locked() ? vc : { x: e.clientX, y: e.clientY }; }
 function startLock(e) {
