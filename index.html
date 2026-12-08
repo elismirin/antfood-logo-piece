@@ -156,6 +156,8 @@ const CONFIG = {
   endRippleWobble: 0.035, endRippleWobbleHz: 0.6, // how far the outline wanders in and out (share of its size), and how fast it shifts
   endLockMinMs: 4000,         // after the slam, a click restarts only once the chord has rung out (at least this long) and the last ripple is gone...
   endRestartAfterRipplesMs: 1000, // ...or this long after the last ripple is gone, even with the chord still ringing (2026-12-07, Eli)
+  restartClickGuardMs: 700,  // after a restart, clicks are ignored this long, so spam clicking doesn't run straight on into the cracks (2026-12-08, Eli)
+  endRestartEarlierMs: 3000,  // ...and all of that this much sooner: the restart click works about 3 s earlier (2026-12-08, Eli). 0 = as before
   pulseEaseInMs: 1500,        // grows gently from still to the full pulse
   introGap3dPx: 9,           // the same cracks with the 3D blocks: wider, since the blocks' sides fill in part of the gap
   loopsStartAfterMs: 250,     // (not used now: the loops start when the first piece is picked up, 2026-12-04, Eli)
@@ -639,6 +641,7 @@ const AUDIO = {
   scrapeMinSpeed: 0.06,    // slower than this (m/s) on another piece: not sliding (just settling). Measured where they touch, so a piece turning on a corner isn't a slide (was 0.04 at its middle, 2026-12-07)
   scrapeMinTravel: 0.03,   // ...and only once it has slid this far (m; a block is 0.075 thick) without stopping: a slide you can see, not a micro-slip as it lands
   scrapeGapMs: 60,         // (a stop shorter than this doesn't break the slide)
+  chordCutMs: 60,          // restart: the final chord fades out over this long, then stops (2026-12-08, Eli)
   scrapeVolume: 0.7,       // the scrape's volume (about -3 dB, 2026-12-07, Eli: "the scrapes can be a little quieter")
   scrapePullFullSpeed: 2,   // a piece on the one in hand as it's pulled scrapes, Speed 1 at a pull this fast (m/s; a slow pull, about 100 px a second, gives about Speed 0.33)
   scrapePullMinSpeed: 0.08, // ...from a pull this fast (m/s, about 20 px a second)
@@ -1648,7 +1651,7 @@ function slamDown(now) { // on the final chord: down into place, whole
   endRipplesAt = now; endRipples = [{ t0: now, s: 1 }]; // the first, full strength, on the hit
   let chordMs = 0; try { const o = {}, r = AUDIO.desc.chord.getLength(o); chordMs = typeof r === 'number' ? r : o.val || 0; } catch (e) {}
   if (chordRun) chordRun.endAt = now + (chordMs || 8000);
-  endLockUntil = now + Math.max(chordMs, CONFIG.endLockMinMs, CONFIG.endRippleMs);
+  endLockUntil = now + Math.max(chordMs, CONFIG.endLockMinMs, CONFIG.endRippleMs) - (CONFIG.endRestartEarlierMs || 0);
 }
 function chordStart(now) { // the final chord: kept hold of (not fire-and-forget) so we can hear how loud it is as it rings out
   chordStop();
@@ -1656,6 +1659,15 @@ function chordStart(now) { // the final chord: kept hold of (not fire-and-forget
   try { const inst = d.createInstance(); inst.start(); AUDIO.system.update(); chordRun = { inst, dsp: null, ref: 0, t0: now, endAt: now + 8000, last: now }; } catch (e) { chordRun = null; }
 }
 function chordStop() { if (!chordRun) return; try { chordRun.inst.release(); } catch (e) {} chordRun = null; } // (release: it plays on to its end, then FMOD frees it)
+function chordCut() { // restart: the chord stops at once, with a very short fade so it doesn't click (2026-12-08, Eli: "make sure the final chord cuts off as soon as it restarts")
+  const c = chordRun; if (!c) return; chordRun = null;
+  const steps = 6, ms = AUDIO.chordCutMs / steps; let k = 0;
+  const iv = setInterval(() => {
+    k++;
+    try { c.inst.setVolume(Math.pow(1 - k / steps, 2)); if (k >= steps) { c.inst.stop(AUDIO.FMOD.STUDIO_STOP_IMMEDIATE); c.inst.release(); } AUDIO.system.update(); } catch (e) { k = steps; }
+    if (k >= steps) clearInterval(iv);
+  }, ms);
+}
 function chordLevel(now) { // how loud the chord is now, 0..1 (1 = its loudest so far; 0 = endRippleFloorDb below that, or less). null: can't tell
   const c = chordRun; if (!c) return null;
   try {
@@ -1674,7 +1686,7 @@ function drawEndRipples(now, look) { // ghost copies of the logo's trapezoid, ou
     chordRun.last = now;
     const lv0 = chordLevel(now), lv = lv0 === null ? null : Math.pow(lv0, CONFIG.endRippleFadePow), s = 0.8 * (lv ?? Math.pow(Math.max(1 - (now - chordRun.t0) / (chordRun.endAt - chordRun.t0), 0), 2));
     chordRun.s = s; // (the next one waits longer, the fainter this one was)
-    if (s > 0.02) endRipples.push({ t0: now, s }); else if (now - chordRun.t0 > 1500) chordRun.endAt = now; // faded away: no more
+    if (s > 0.02) endRipples.push({ t0: now, s }); else if (now - chordRun.t0 > 1500) { chordRun.endAt = now; endLockUntil = Math.min(endLockUntil, (endRipples.length ? endRipples[endRipples.length - 1].t0 : now) + CONFIG.endRippleMs + CONFIG.endRestartAfterRipplesMs - (CONFIG.endRestartEarlierMs || 0)); } // faded away: no more (the last ripple is gone endRippleMs after it started, so the restart time is known now)
   }
   const T = CONFIG.blockThick * R, D = CONFIG.cam3dDist * H, k = D / (D + T), oy = (CONFIG.camTilt || 0) * T; // on the ground, as the 3D sees it
   const reach = Math.max(...[[0, 0], [W, 0], [0, H], [W, H]].map(([x, y]) => Math.hypot(x - C.x, y - C.y))), edge = Math.min(...TRAP.map((q0, i) => { const q1 = TRAP[(i + 1) % 4]; return Math.abs((q1.x - q0.x) * q0.y - (q1.y - q0.y) * q0.x) / Math.hypot(q1.x - q0.x, q1.y - q0.y); }));
@@ -1698,7 +1710,7 @@ function drawEndRipples(now, look) { // ghost copies of the logo's trapezoid, ou
     ctx.strokeStyle = `rgba(${look.ink},${a})`; ctx.lineWidth = CONFIG.endRippleLinePx; ctx.stroke(path);
   });
   ctx.restore();
-  if (!endRipples.length && !(chordRun && now < chordRun.endAt)) { endRipplesAt = null; endLockUntil = Math.min(endLockUntil, now + CONFIG.endRestartAfterRipplesMs); } // the last ripple's gone: a click or tap restarts a second later
+  if (!endRipples.length && !(chordRun && now < chordRun.endAt)) { endRipplesAt = null; endLockUntil = Math.min(endLockUntil, now + Math.max(CONFIG.endRestartAfterRipplesMs - (CONFIG.endRestartEarlierMs || 0), 0)); } // the last ripple's gone: a click or tap restarts a second later
 }
 function settle(now) { // the logo has stitched together and lands
   settleStart = now; seamStart = now;
@@ -2040,6 +2052,7 @@ function pieceAt(x, y, tol = 0) { // tol (px): also a press just outside a piece
 
 canvas.addEventListener('pointerdown', e => {
   if (!pageReady) return; // still loading (the cover's up): nothing to click yet
+  if (performance.now() - restartAt < CONFIG.restartClickGuardMs) return; // just restarted: ignore the rest of a burst of clicks (2026-12-08, Eli: the audio glitched when spam clicking to restart)
   touchInput = e.pointerType === 'touch';
   if (phase === 'intro') {
     const L = toLogo(e.clientX, e.clientY);
@@ -2160,13 +2173,16 @@ function explodeNow() { // after the cracks have opened
   vibrateSound(false);
   scatter(); pieces.forEach(p => { p.delay = Math.random() * CONFIG.explodeStaggerMs; p.explodeE = 0; p.spinDir = Math.random() < 0.5 ? -1 : 1; p.landed = false; p.air = 0; p.sc = 1; p.presses = null; }); flight3d = CONFIG.explode3D && use3D() && Scene3D.start(); burst('explode'); shockStart = performance.now(); phase = 'exploding'; phaseStart = performance.now(); playOneShot('explode'); shakeScreen(CONFIG.shakeExplodePx, CONFIG.shakeExplodeMs);
 }
+let restartAt = -1e9; // when the last restart happened: clicks right after it are ignored, so spam clicks don't run straight on into the cracks and the explosion
 function restart() {
   vibrateSound(false);
   layersStopAll();
   pieces.forEach(p => { p.pos = { ...p.slot }; p.angle = 0; p.placed = false; p.clicked = false; p.goal = null; p.slideOff = null; p.base = 0; p.wasInside = undefined; p.lastTarget = undefined; p.fadeOff = 0; p.gapClips = makeGapClips(p, 1); p.gapE = undefined; p.vel = null; p.sv = null; p.prevPos = null; p.tilt = 0; p.tiltV = 0; p.lift = 0; p.vib = 0; p.presses = null; });
   flight3d = false; window.Scene3D?.reset();
   frags.length = 0; ghosts.length = 0; shockStart = null; seamStart = null; settleStart = null; buildGrid();
-  phase = 'intro'; crackStart = null; rise = null; endRipplesAt = null; endLockUntil = 0; endRipples = []; chordStop();
+  phase = 'intro'; crackStart = null; rise = null; endRipplesAt = null; endLockUntil = 0; endRipples = []; chordCut();
+  for (const id in scrapes) stopScrape(id);
+  restartAt = performance.now();
 }
 
 function toggleLook() { CONFIG.look = CONFIG.look === 'light' ? 'dark' : 'light'; document.body.style.background = LOOKS[CONFIG.look].bg; const cv = document.getElementById('cover'); if (cv) cv.style.background = LOOKS[CONFIG.look].bg; updateKeys(); }
