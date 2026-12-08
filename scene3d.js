@@ -1176,6 +1176,13 @@ window.Scene3D = {
     const v = CONFIG.jostleSpeed * strength;
     for (const d of live.dyn) { if (d.off) continue; const a = Math.random() * 2 * Math.PI; d.body.wakeUp(); d.body.velocity.x += Math.cos(a) * v * 0.4; d.body.velocity.y += Math.sin(a) * v * 0.4; d.body.velocity.z += v; }
   },
+  pickAt(x, y) { // the piece drawn under screen point (x, y), as seen in 3D (for the ending: they're up off the page, so bigger and shifted from their flat spots)
+    if (!camera || !renderer) return null;
+    const nx = x / W * 2 - 1, ny = -(y / H) * 2 + 1, a = new THREE.Vector3(nx, ny, -1).unproject(camera), z = new THREE.Vector3(nx, ny, 1).unproject(camera), rc = new THREE.Raycaster(a, z.sub(a).normalize()); // (the ray through that pixel, near to far: the tilted view's camera isn't where three.js would start it)
+    let best = null, bd = Infinity; // (cracked: the inset block is the one drawn)
+    pieces.forEach(p => { const b = blocks[p.id], m = b && (b.full.visible ? b.full : b.inset && b.inset.visible ? b.inset : null); if (!m) return; const h = rc.intersectObject(m, false)[0]; if (h && h.distance < bd) { bd = h.distance; best = p; } });
+    return best;
+  },
   pickedUp(p) { // a fresh live world: everything stays exactly where it is, p is in hand
     if (live) liveEnd();
     liveBuild(p);

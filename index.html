@@ -130,6 +130,15 @@ const CONFIG = {
   shakeJumpPx: 22, shakeJumpMs: 450,  // ...with a big screen shake (was 14 px over 400 ms: bigger, 2026-12-07, Eli)
   slamMs: 110,                // the slam: from their heights down into place over this long, landing on the chord
   shakeSlamPx: 26, shakeSlamMs: 700,  // ...with an even bigger shake
+  // while they're up, a piece can be pressed and nudged about (2026-12-08, Eli: "clicking on them should push them down by a tiny bit, and they should
+  // pop back up when the click is released, and when dragged they should be able to move to the side and side a little bit, just enough to barely bump
+  // into the adjacent pieces but right at that point, you shouldnt be ablet o drag them any more")
+  risePressT: 0.6,            // pressed: down this far (block-thicknesses; was 0.3: 2026-12-08, Eli: "make the depression ... more pronounced")
+  risePressMs: 45,            // ...this fast, and popping back up as fast on release
+  riseDragMaxPx: 20,          // dragged: never more than this far from where it'd be (ref px; where nothing is in the way, e.g. outward)…
+  riseDragPastPx: 5,          // ...and no further once it has bumped this far into a neighbor (briefly 17 and 2, then back: 2026-12-08, Eli)
+  riseDragFollowMs: 35,       // (it follows the pointer this closely, and slides back home this fast when let go)
+  risePushBackMs: 70,         // a neighbor it bumps is shoved aside by just the overlap, no momentum, and slides back into place this fast once it's clear
   riseFallbackMs: 12000,      // (no final layer to time it by: slam after this long)
   // on the chord: ripples of the logo run out to past the screen's edges, one after another for as long as the chord rings, each as strong
   // as the chord is loud at that moment, so they fade away with it (2026-12-07, Eli: "make it happen as long as teh final chord is happening
@@ -1564,7 +1573,7 @@ function drawSeamLight(now) { // call with the logo's transform already applied
 let rise = null, endRipplesAt = null, endLockUntil = 0, endRipples = [], chordRun = null; // chordRun: the final chord playing { inst, dsp, ref, t0, endAt, last }
 function startRise(now) { // the last piece is in
   const order = pieces.map((p, i) => [Math.random(), i]).sort((a, b) => a[0] - b[0]).map(x => x[1]), n = Math.max(pieces.length - 1, 1); // (heights spread evenly, shuffled)
-  pieces.forEach((p, i) => { p.riseTo = CONFIG.riseT * (1 + (order[i] / n * 2 - 1) * CONFIG.riseSpread); p.riseJump = CONFIG.riseJumpT * (1 + (Math.random() * 2 - 1) * CONFIG.riseJumpSpread); p.riseFrac = 0; });
+  pieces.forEach((p, i) => { p.riseTo = CONFIG.riseT * (1 + (order[i] / n * 2 - 1) * CONFIG.riseSpread); p.riseJump = CONFIG.riseJumpT * (1 + (Math.random() * 2 - 1) * CONFIG.riseJumpSpread); p.riseFrac = 0; p.risePress = 0; p.riseOff = { x: 0, y: 0 }; p.risePush = { x: 0, y: 0 }; });
   rise = { start: now, slamAt: null, slammed: false };
   phase = 'rising'; phaseStart = now;
   shakeScreen(CONFIG.shakeJumpPx, CONFIG.shakeJumpMs);
@@ -1584,10 +1593,54 @@ function riseUpdate(now) { // how far up each piece is (p.riseFrac: 0 = in place
     p.riseFrac = f * h / p.riseTo; p.pos = { x: p.slot.x + p.slot.x / d * out, y: p.slot.y + p.slot.y / d * out }; p.angle = 0;
     p.riseBob = now >= fallFrom ? 0 : CONFIG.riseBob * bobIn * tremor(sec * 0.35, p.id * 17 + 5);
   });
+  if (now < fallFrom) riseNudge(dt); else rise.grab = null; // (the slam takes them all home)
   if (!finalRun && now >= slamAt) slamDown(now); // (no final layer to time it by)
 }
+function riseGrab(e) { // pressed during the rise: that piece (as drawn, up in 3D) goes down a touch, and can be nudged about
+  const p = (use3D() && window.Scene3D?.pickAt?.(e.clientX, e.clientY)) || pieceAt(e.clientX, e.clientY, touchInput ? CONFIG.touchGrabPx : 0);
+  if (!p || !rise || rise.slammed) return;
+  rise.grab = { piece: p, id: e.pointerId, from: { x: e.clientX, y: e.clientY }, pt: { x: e.clientX, y: e.clientY } };
+  try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+  canvas.style.cursor = 'grabbing';
+}
+function riseNudge(dt) { // each frame of the rise: the pressed piece down and off to the side (stopping as it bumps a neighbor), the bumped ones shoved aside
+  const g = rise.grab, gp = g?.piece, ease = ms => 1 - Math.exp(-dt / ms);
+  pieces.forEach(p => { // pressed down, or popping back up
+    p.risePress = (p.risePress || 0) + ((p === gp ? 1 : 0) - (p.risePress || 0)) * ease(CONFIG.risePressMs);
+    p.riseBob -= p.risePress * CONFIG.risePressT;
+    p.riseOff = p.riseOff || { x: 0, y: 0 }; p.risePush = p.risePush || { x: 0, y: 0 };
+  });
+  // where the dragged one wants to be: along the pointer's pull, up to riseDragMaxPx, and only until it's bumped riseDragPastPx into a neighbor
+  const at = (p, o) => piecePtsAt(p, { x: p.pos.x + o.x, y: p.pos.y + o.y }, 0);
+  const others = gp ? pieces.filter(q => q !== gp && Math.hypot(q.pos.x - gp.pos.x, q.pos.y - gp.pos.y) < q.bound + gp.bound + scaled(CONFIG.riseDragMaxPx)) : [];
+  const into = o => { const P = at(gp, o); let m = 0; for (const q of others) { const v = sepVec(P, piecePtsAt(q, q.pos, 0)); if (v) m = Math.max(m, Math.hypot(v.x, v.y)); } return m; }; // how far it's in the deepest neighbor
+  let want = { x: 0, y: 0 };
+  if (gp) {
+    const dx = (g.pt.x - g.from.x) / R, dy = (g.pt.y - g.from.y) / R, L = Math.hypot(dx, dy), max = Math.min(L, scaled(CONFIG.riseDragMaxPx)), past = scaled(CONFIG.riseDragPastPx);
+    if (L > 1e-6) {
+      const ux = dx / L, uy = dy / L, base = into({ x: 0, y: 0 }); // (base: any overlap where it is already, along the cracks)
+      const ok = t => into({ x: ux * t, y: uy * t }) <= base + past;
+      let t = max;
+      if (!ok(t)) { let lo = 0, hi = t; for (let i = 0; i < 12; i++) { const m = (lo + hi) / 2; if (ok(m)) lo = m; else hi = m; } t = lo; }
+      want = { x: ux * t, y: uy * t };
+    }
+  }
+  pieces.forEach(p => { if (p !== gp) return; p.riseOff.x += ((gp ? want.x : 0) - p.riseOff.x) * ease(CONFIG.riseDragFollowMs); p.riseOff.y += ((gp ? want.y : 0) - p.riseOff.y) * ease(CONFIG.riseDragFollowMs); });
+  // every piece not in hand slides home; the bumped ones are shoved out of the way of whatever is pushing into them
+  const P = gp ? at(gp, gp.riseOff) : null;
+  pieces.forEach(p => {
+    if (p === gp) return;
+    let tx = 0, ty = 0;
+    if (P && others.includes(p)) { // (only by how much deeper it is than it already sat, touching along the cracks)
+      const Q = piecePtsAt(p, p.pos, 0), v = sepVec(P, Q), l = v ? Math.hypot(v.x, v.y) : 0, v0 = l ? sepVec(at(gp, { x: 0, y: 0 }), Q) : null, l0 = v0 ? Math.hypot(v0.x, v0.y) : 0;
+      if (l - l0 > scaled(0.5)) { tx = v.x * (l - l0) / l; ty = v.y * (l - l0) / l; } }
+    p.riseOff.x += (0 - p.riseOff.x) * ease(CONFIG.riseDragFollowMs); p.riseOff.y += (0 - p.riseOff.y) * ease(CONFIG.riseDragFollowMs);
+    p.risePush.x += (tx - p.risePush.x) * ease(CONFIG.risePushBackMs); p.risePush.y += (ty - p.risePush.y) * ease(CONFIG.risePushBackMs);
+  });
+  pieces.forEach(p => { p.pos = { x: p.pos.x + p.riseOff.x + p.risePush.x, y: p.pos.y + p.riseOff.y + p.risePush.y }; });
+}
 function slamDown(now) { // on the final chord: down into place, whole
-  if (!rise || rise.slammed) return; rise.slammed = true;
+  if (!rise || rise.slammed) return; rise.slammed = true; rise.grab = null;
   pieces.forEach(p => { p.riseFrac = 0; p.riseBob = 0; p.pos = { ...p.slot }; p.angle = 0; });
   phase = 'done'; phaseStart = now; settle(now); shakeScreen(CONFIG.shakeSlamPx, CONFIG.shakeSlamMs);
   chordStart(now);
@@ -1997,6 +2050,7 @@ canvas.addEventListener('pointerdown', e => {
     if (crackK() >= 1 && outlineContains(L.x, L.y)) { startLock(e); explodeNow(); }
     return;
   }
+  if (phase === 'rising') { riseGrab(e); return; } // (the ending: press one down, nudge it about)
   if (phase === 'done') { if (performance.now() >= endLockUntil) restart(); return; } // (not until the chord has rung out and the ripples are gone)
   if (phase === 'exploding' && flight3d) { // a piece that has landed can be grabbed while others are still in the air; they carry on in the live physics
     const q = pointer(e), hit = pieceAt(q.x, q.y, touchInput ? CONFIG.touchGrabPx : 0), el = performance.now() - phaseStart;
@@ -2035,6 +2089,8 @@ canvas.addEventListener('pointermove', e => {
     vc.y = Math.min(Math.max(vc.y + my * sens, 0), H);
   }
   const pt = pointer(e);
+  if (rise?.grab && e.pointerId === rise.grab.id) { rise.grab.pt = { x: e.clientX, y: e.clientY }; return; }
+  if (phase === 'rising') { canvas.style.cursor = window.Scene3D?.pickAt?.(e.clientX, e.clientY) || pieceAt(e.clientX, e.clientY) ? 'grab' : 'default'; return; }
   if (drag && e.pointerId === drag.id) {
     drag.pt = { x: pt.x, y: pt.y }; if (drag.t0 === null) drag.t0 = performance.now(); dragGoal();
   } else if (phase === 'play') {
@@ -2068,6 +2124,7 @@ document.addEventListener('pointerlockchange', () => { // Esc: let go of any pie
   if (!locked()) { if (drag) endDrag({ pointerId: drag.id }); vc = null; }
 });
 function endDrag(e) {
+  if (rise?.grab && e.pointerId === rise.grab.id) { rise.grab = null; canvas.style.cursor = phase === 'rising' ? 'grab' : 'default'; return; } // the pressed one pops back up, and slides home
   if (!drag || e.pointerId !== drag.id) return;
   const p = drag.piece; drag = null;
   if (!p.clicked) { // let go outside its spot: pop, and its layer stops
