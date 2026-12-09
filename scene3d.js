@@ -9,6 +9,8 @@ import * as CANNON from './lib/cannon-es.js';
 
 const STEP = 1 / 240, REC = 2;          // physics step (s); record every REC steps (1/120 s)
 const FRAME_MS = STEP * REC * 1000;
+let circleFillMesh = null; const water = { bubbles: [], pops: [], last: 0, spawn: 0 }; // the circle filling up at the end (2026-12-08, Eli)
+let riseWallMesh = null, riseWallH = 0, riseWallT = 0; // the wall that rises round the logo at the end (2026-12-08, Eli)
 let rimMat, pocketWalls = [], wallKey = '', sky, footMat, floorTint, structShadow, pocketSide, renderer, scene, root, ghostRoot, camera, light, groundShadow, logoGroup, structMats, built = null;
 let shadowK = 0.2;
 const ghost3d = new Map();             // ghost (from the page's list) → its glassy 3D copy
@@ -460,6 +462,21 @@ function build() {
     logoGroup.add(rimLight(TRAP.map(abs), 1, 0.1), rimLight(circlePts(cc.x, cc.y, cr), -1, 0.1));
     groundShadow.visible = false; // the slab's top is the ground now
   }
+  // the ending: a wall out of the ground round the logo, wider than its outline (the pieces drift out past it), rising toward the pieces as the chord nears
+  // (2026-12-08, Eli: "what if the ground, like a wall out of the ground, kind of rises up to meet the pieces ... maybe like a wider outline, but like a wall").
+  // Built 1 px tall and stretched; its top shows the ground through it, with the shadows on it, and its sides are shaded like the pocket's walls
+  { const gap = CONFIG.riseWallGap * R, w = CONFIG.riseWallWidth * R;
+    riseWallMesh = new THREE.Mesh(shadeWalls(extrude(trapOut(gap + w), 1, [trapOut(gap)])), [groundShadow.material, pocketSide]);
+    riseWallMesh.castShadow = riseWallMesh.receiveShadow = true; riseWallMesh.visible = false; riseWallMesh.renderOrder = -10; riseWallH = 0;
+    if (CONFIG.riseWall) logoGroup.add(riseWallMesh); else { riseWallMesh.geometry.dispose(); riseWallMesh = null; }
+    pocketWalls.push(...(riseWallMesh ? [riseWallMesh.geometry] : [])); }
+  // the ending: the circle filling from the bottom up (see circleFill): a flat shape on the circle's ground, rebuilt as it fills
+  // (watery: 2026-12-08, Eli: "give the circle filling up some more texture, give it like watery texture and ripples and waves on top, maybe some bubbles?"): drawn each frame on
+  // a 2D canvas mapped onto a square over the circle
+  { const cc = abs(CIRCLE.c), cr = CIRCLE.r * R;
+    if (!water.cv) { water.cv = document.createElement('canvas'); water.cv.width = water.cv.height = 512; water.tex = new THREE.CanvasTexture(water.cv); water.tex.colorSpace = THREE.SRGBColorSpace; }
+    circleFillMesh = new THREE.Mesh(new THREE.PlaneGeometry(2 * cr, 2 * cr), new THREE.MeshBasicMaterial({ map: water.tex, transparent: true, depthWrite: false }));
+    circleFillMesh.position.set(cc.x, -cc.y, 0.15); circleFillMesh.renderOrder = -9; circleFillMesh.visible = false; logoGroup.add(circleFillMesh); }
   // the blocks: the whole piece, and the piece with cracks along its cuts (on the whole logo and when clicked in)
   const hw = scaled(CONFIG.introGap3dPx ?? CONFIG.introGapPx) / 2 * R;
   blocks = []; crackShown = -1; pieces.forEach(p => { blocks[p.id] = (() => {
@@ -467,7 +484,7 @@ function build() {
     const alpha = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1); alpha.needsUpdate = true;
     const depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, alphaHash: true, alphaMap: alpha }); // faint blocks cast faint shadows
     const rim = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false }), shade = new THREE.ShadowMaterial({ transparent: true, depthWrite: false });
-    const mk = pts => { const g = extrude(pts, T); g.translate(0, 0, -T / 2); const m = new THREE.Mesh(g, [top, side]); m.castShadow = true; m.receiveShadow = true; m.customDepthMaterial = depth; m.add(new THREE.Mesh(rimGeo(pts, T), rim)); m.add(topShadow(pts, [], T / 2, shade)); logoGroup.add(m); return m; }; // children: [rim, shadow layer]
+    const mk = pts => { const g = extrude(pts, T); g.translate(0, 0, -T / 2); const m = new THREE.Mesh(g, [top, side]); m.castShadow = true; m.receiveShadow = true; m.customDepthMaterial = depth; m.add(new THREE.Mesh(rimGeo(pts, T), rim)); m.add(topShadow(pts, [], T / 2, shade)); logoGroup.add(m); m.userData.pts = pts; return m; }; // children: [rim, shadow layer]
     const full = mk(outlinePoints(p)), worn = (() => { try { const g = extrude(insetPoints(p, Math.max(hw, 0.5)), T); g.translate(0, 0, -T / 2); return g; } catch (e) { return full.geometry; } })(); // (if the chipped shape can't be made at this size, its ghosts use the plain block rather than the 3D failing altogether) // (worn: the piece's own chipped shape, for its ghosts: 2026-12-06, Eli)
     return { full, worn, wornEdges: new THREE.EdgesGeometry(worn, 25), inset: hw > 0 ? mk(insetPoints(p, hw)) : null, top, side, alpha, rim, shade, edges: new THREE.EdgesGeometry(full.geometry, 25), outerEdges: outerOnly(new THREE.EdgesGeometry(full.geometry, 25), p), a: 1 };
   })(); }); // by piece id: picking a piece up moves it to the end of the list
@@ -494,7 +511,7 @@ function crackWidth(hw, k) {
 let crackShown = -1;
 function setInset(b, p, hw, widthAt) {
   const { T } = units(), pts = insetPoints(p, hw, widthAt), m = b.inset;
-  const g = extrude(pts, T); g.translate(0, 0, -T / 2); m.geometry.dispose(); m.geometry = g;
+  const g = extrude(pts, T); g.translate(0, 0, -T / 2); m.geometry.dispose(); m.geometry = g; m.userData.pts = pts;
   const rim = m.children[0]; rim.geometry.dispose(); rim.geometry = rimGeo(pts, T);
   const sh = m.children[1], sg = new THREE.ShapeGeometry(extrude(pts, null, [])); sg.translate(0, 0, T / 2 + 0.05); sh.geometry.dispose(); sh.geometry = sg;
 }
@@ -611,6 +628,32 @@ function footprint(p, r, i, speed, whole) { // whole: the final thud onto its fa
 function ensure() { if (!built || built.W !== W || built.H !== H || built.R !== R || built.dpr !== dpr) build(); }
 
 // ---- colors for the look ----
+// the circle's water at the end (see circleFill): a wavy surface rising from the bottom, lighter streaks under it, bubbles rising and popping at the top
+function drawWater(g, look, now, drain = 0) {
+  const cv = water.cv, c = cv.getContext('2d'), S = cv.width, r = S / 2, t = now / 1000, dt = Math.min((now - (water.last || now)) / 1000, 0.1); water.last = now;
+  const ink = `rgb(${look.ink})`, bgc = (h => { h = (h || '#fff').replace('#', ''); if (h.length === 3) h = [...h].map(ch => ch + ch).join(''); return [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16)).join(','); })(look.bg), hi = a => `rgba(${bgc},${a})`; // (the light in it: the ground's color)
+  const A = S * (CONFIG.waterWave ?? 0.03) * (0.7 + 0.6 * g) * (1 + (CONFIG.waterDrainChop ?? 1.5) * drain), // (choppier as it drains)
+    level = (S + 2 * A) * (1 - g) - A; // the surface: higher as it fills (full at 1, its waves above the top)
+  const surf = x => level + A * (Math.sin(x / S * 9 + t * 2.6) * 0.6 + Math.sin(x / S * 17 - t * 3.7) * 0.3 + Math.sin(x / S * 4.3 + t * 1.3) * 0.5);
+  c.clearRect(0, 0, S, S); c.save(); c.beginPath(); c.arc(r, r, r, 0, Math.PI * 2); c.clip();
+  c.beginPath(); c.moveTo(0, S); for (let x = 0; x <= S; x += 4) c.lineTo(x, surf(x)); c.lineTo(S, S); c.closePath(); c.fillStyle = ink; c.fill(); // the water
+  c.save(); c.clip();
+  const gr = c.createLinearGradient(0, level - A, 0, level + S * 0.22); gr.addColorStop(0, hi(0.22)); gr.addColorStop(1, hi(0)); c.fillStyle = gr; c.fillRect(0, 0, S, S); // lighter just under the surface
+  c.lineWidth = S * 0.006; // streaks of light drifting through it
+  for (let k = 0; k < 7; k++) { const y0 = level + S * 0.06 + k * S * 0.11; if (y0 > S) break; c.strokeStyle = hi(0.07); c.beginPath();
+    for (let x = 0; x <= S; x += 8) { const y = y0 + S * 0.012 * Math.sin(x / S * (6 + k) + t * (1.1 + 0.3 * k) + k); x ? c.lineTo(x, y) : c.moveTo(x, y); } c.stroke(); }
+  water.spawn += dt * (CONFIG.waterBubbles ?? 7) * (0.4 + g); // bubbles: up from the bottom, wobbling, faster as they go
+  while (water.spawn >= 1 && level < S * 0.97) { water.spawn--; const br = S * (0.012 + Math.random() * 0.03); water.bubbles.push({ x: r + (Math.random() - 0.5) * S * 0.75, y: S + br, r: br, v: S * (0.12 + Math.random() * 0.15), ph: Math.random() * 6 }); }
+  water.bubbles = water.bubbles.filter(b => { b.v += S * 0.25 * dt; b.y -= b.v * dt; const x = b.x + Math.sin(t * 4 + b.ph) * S * 0.012;
+    if (b.y - b.r <= surf(x)) { water.pops.push({ x, t: now, r: b.r }); return false; }
+    c.lineWidth = Math.max(1.5, b.r * 0.22); c.strokeStyle = hi(0.55); c.beginPath(); c.arc(x, b.y, b.r, 0, Math.PI * 2); c.stroke();
+    c.fillStyle = hi(0.12); c.fill(); c.fillStyle = hi(0.7); c.beginPath(); c.arc(x - b.r * 0.35, b.y - b.r * 0.35, b.r * 0.22, 0, Math.PI * 2); c.fill(); return true; });
+  c.restore();
+  c.lineWidth = S * 0.008; c.strokeStyle = hi(0.45); c.beginPath(); for (let x = 0; x <= S; x += 4) { const y = surf(x) + S * 0.006; x ? c.lineTo(x, y) : c.moveTo(x, y); } c.stroke(); // the bright line along the surface
+  water.pops = water.pops.filter(p => { const u = (now - p.t) / 350; if (u >= 1) return false; // a bubble bursting at the top: a little ring opening out along the surface
+    c.lineWidth = Math.max(1.5, p.r * 0.2); c.strokeStyle = `rgba(${look.ink},${0.8 * (1 - u)})`; c.beginPath(); c.ellipse(p.x, surf(p.x) - p.r * 0.2, p.r * (1 + 2.2 * u), p.r * (0.4 + 0.8 * u), 0, 0, Math.PI * 2); c.stroke(); return true; });
+  c.restore(); water.tex.needsUpdate = true;
+}
 function paint(look) {
   const dark = look.ink.split(',')[0] > 128; // light pieces on black
   structMats[0].color.set(look.structTop); structMats[1].color.set(look.structSide); pocketSide.color.set(look.structSide);
@@ -764,8 +807,8 @@ function newBlock(bm) {
 function liveBuild(p) { // a fresh world from where everything is now, with p just picked up (in hand)
   const { world, bm } = stackWorld();
   const riding = new Set();
-  const grow = r => pieces.forEach(q => { if (!riding.has(q) && q !== p && !q.clicked && blocks[q.id] && restsOn(q, r)) { riding.add(q); grow(q); } });
-  grow(p);
+  const grow = r => pieces.forEach(q => { if (!riding.has(q) && q !== p && !q.clicked && blocks[q.id] && !blocks[q.id].flyV && restsOn(q, r)) { riding.add(q); grow(q); } });
+  if (p) grow(p); // (p null: nothing in hand, everything loose)
   const dyn = [];
   pieces.forEach(q => {
     const b = blocks[q.id];
@@ -783,11 +826,11 @@ function liveBuild(p) { // a fresh world from where everything is now, with p ju
     if (b.flyV) { body.velocity.copy(b.flyV.v); body.angularVelocity.copy(b.flyV.w); b.flyV = null; } // still flying from the explosion: it carries on
     else if (!r && !stand) body.sleep();
     b.drop = null; b.liveBody = body; b.liveOff = !r && !stand;
-    dyn.push({ p: q, body, lastHit: -1e9, lastTouch: 0, off: !r && !stand, stand, thrown, loud: thrown, rider: r }); // thrown: no speed cap until it has slowed on its own; loud: its first landing is a full throw clatter
+    dyn.push({ p: q, body, lastHit: -1e9, lastTouch: 0, off: !r && !stand, stand, thrown, loud: thrown, rider: r, fallOut: !!b.fallOut }); b.fallOut = false; // thrown: no speed cap until it has slowed on its own; loud: its first landing is a full throw clatter
   });
-  const hb = new CANNON.Body({ mass: 0, type: CANNON.Body.KINEMATIC, material: bm, collisionFilterGroup: 32 });
-  addShapes(hb, p); meshPose(blocks[p.id].full, hb); world.addBody(hb);
-  live = { world, bm, held: { p, body: hb }, dyn, last: performance.now(), t: 0 };
+  let held = null;
+  if (p) { const hb = new CANNON.Body({ mass: 0, type: CANNON.Body.KINEMATIC, material: bm, collisionFilterGroup: 32 }); addShapes(hb, p); meshPose(blocks[p.id].full, hb); world.addBody(hb); held = { p, body: hb }; }
+  live = { world, bm, held, dyn, last: performance.now(), t: 0 };
 }
 // a piece coming down: flat on a face, the face thud with a clatter blended in; on a corner or an edge, the clatter
 // (2026-12-07, Eli: "blend the face thud with a clatter if possible, and play a clatter sound only like when there's an impact of a piece being dropped onto its corner")
@@ -846,7 +889,7 @@ function liveStep() {
     for (const d of live.dyn) { // knocks and landings (on the ground, another piece, into the logo): how suddenly it was stopped, as it touches something
       // (the contact's own speed is read after the engine has already stopped it, so landings mostly went unheard. 2026-12-04, Eli)
       if (tipped(d.body, CONFIG.knockedThudTiltDeg)) d.tilted = true; // up on an edge: coming down flat from here is the face thud
-      if (d.body.sleepState === CANNON.Body.SLEEPING) { d.airFrom = null; continue; } // (asleep: lying still, not in the air)
+      if (d.body.sleepState === CANNON.Body.SLEEPING) { d.airFrom = null; d.fallOut = false; continue; } // (asleep: lying still, not in the air)
       if (!live.world.contacts.some(eq => (eq.bi === d.body || eq.bj === d.body) && eq.enabled)) { if (d.airFrom == null) d.airFrom = live.t; continue; }
       if (d.p.checkWrong) window.pieceTouched?.(d.p); // first touch after being let go: the page checks if it landed in a wrong spot (red flash)
       const hit = d.body.velocity.vsub(d.pv).length(), boost = d.dropped ? 1 : 10 ** ((CONFIG.knockedClatterDb || 0) / 20); // (pieces moved by others: louder. 2026-12-07, Eli)
@@ -858,6 +901,11 @@ function liveStep() {
       if (landed && d.rider && live.held && !live.world.contacts.some(eq => eq.enabled && ((eq.bi === d.body && eq.bj === live.held.body) || (eq.bj === d.body && eq.bi === live.held.body)))) d.rider = false; // come down off the one in hand: no longer pulled along
       if (!(landed || thud || d.loud) || live.t - d.lastHit < 60) continue;
       d.lastHit = live.t; d.lastSound = thud ? 'thud' : 'land';
+      if (d.fallOut) { // falling out of the ending (a piece pulled out): only clatters, loud-ish, on its edges and corners, no face thud (2026-12-08, Eli: "just have loud ish clattering on edges and corners as they fall out")
+        const k = thud ? 1 : contactKind(d.body, bodyVerts(d.body)); d.loud = false;
+        if (!window.fallOutSound) window.clatterHit?.(k === 0 ? 1 : k, Math.max(hit, CONFIG.stackClatterMinSpeed), 0, CONFIG.pullOutClatterGain * (0.75 + 0.25 * Math.min(hit / CONFIG.stackClatterFullSpeed, 1)));
+        continue;
+      }
       const kind = thud ? 0 : contactKind(d.body, bodyVerts(d.body)), g = d.loud ? 1 : stackGain(hit) * boost; d.loud = false;
       landSound(kind, Math.max(hit, CONFIG.stackClatterMinSpeed), g);
     }
@@ -1049,6 +1097,20 @@ window.Scene3D = {
   // every other moment: the page says where each piece is (items: {p, s, a, ang, held}), and the 3D follows
   render({ items, look, now, logoScale = 1, flat = false }) {
     ensure(); paint(look);
+    if (riseWallMesh) { // the ending's wall: up with the chord coming (rise.glow: 0 at the jump, 1 at the slam), down with the slam (or a piece pulled out)
+      const { T } = units(), dt = Math.min(now - (riseWallT || now), 100), top = CONFIG.riseWallHeight * T; riseWallT = now;
+      const target = phase === 'rising' && rise && !rise.slammed ? top * (rise.glow || 0) : 0;
+      riseWallH = target >= riseWallH ? target : Math.max(target, riseWallH - top * dt / CONFIG.riseWallDownMs);
+      riseWallMesh.visible = riseWallH > 0.3; riseWallMesh.scale.z = Math.max(riseWallH, 0.001);
+    }
+    if (circleFillMesh) { // the circle filling up to the chord, emptied with the slam (or a piece pulled out)
+      let g = CONFIG.circleFill && phase === 'rising' && rise && !rise.slammed ? Math.min(Math.max(rise.glow || 0, 0), 1) : 0, drain = 0;
+      // the slam: as the pieces fly down into their spots, the water rushes down out of the circle with them, speeding up the same way (2026-12-08, Eli: "when the finla slam
+      // happen,s have the waves also visibly go down, like they rush downward reveleaing just hte wwhite circle, int eh same time as the pieces fly down into their spots")
+      const dms = CONFIG.waterDrainMs ?? CONFIG.slamMs; if (g > 0 && rise.slamAt != null && now >= rise.slamAt - dms) { drain = Math.min((now - (rise.slamAt - dms)) / dms, 1); g *= 1 - drain * drain; } // (gone by the slam)
+      circleFillMesh.visible = g > 0.002;
+      if (circleFillMesh.visible) drawWater(g, look, now, drain); else { water.bubbles.length = 0; water.pops.length = 0; }
+    }
     const { T } = units(), byId = new Map((items || []).map(it => [it.p.id, it]));
     const k = blend ? Math.min((now - blend.start) / CONFIG.swap3dMs, 1) : 1, ke = 1 - Math.pow(1 - k, 3);
     liveStep(); // blocks riding on a picked-up one
@@ -1158,6 +1220,10 @@ window.Scene3D = {
   // a block picked up: anything leaning on the others drops again, fresh (what held it up may be gone)
   // pulled into its slot (2026-12-04, Eli: "an animation for it sliding in as if theres like some force pushing it in"): out of the physics,
   // solid in its slot there from now on, and drawn sliding from where it lay into place, speeding up as it goes
+  atBottom(p) { // down in its slot: pulled all the way in, or fallen to the pocket's floor (for the last piece in: the ending waits for this)
+    const b = blocks[p.id]; if (!b) return true; if (b.seat) return false;
+    const { T } = units(); return (b.h ?? 0) <= -pocketD(T) + 0.5;
+  },
   seat(p, ms) {
     const b = blocks[p.id]; if (!b) return;
     if (live) {
@@ -1176,6 +1242,33 @@ window.Scene3D = {
     const v = CONFIG.jostleSpeed * strength;
     for (const d of live.dyn) { if (d.off) continue; const a = Math.random() * 2 * Math.PI; d.body.wakeUp(); d.body.velocity.x += Math.cos(a) * v * 0.4; d.body.velocity.y += Math.sin(a) * v * 0.4; d.body.velocity.z += v; }
   },
+  fallOut(fling) { // the ending, a piece pulled out: all of them fall, the pulled one flung out of the hand the way it was pulled ({ p, ux, uy }), nothing held (2026-12-08, Eli)
+    if (live) liveEnd();
+    this.collapse(null, fling); liveBuild(null);
+  },
+  collapse(held, fling) { // the ending, a piece pulled out: the rest fall from where they hang, drifting out past the logo's edge, to land on the ground around it (2026-12-08, Eli)
+    const { S } = units(), g = 9.82;
+    pieces.forEach(p => {
+      const b = blocks[p.id]; if (p === held || !b) return;
+      b.seat = null; b.drop = null; b.liveBody = null;
+      const flung = fling && fling.p === p, m = b.full, z = Math.max(m.position.z / S, 0.01), a = (flung ? Math.atan2(fling.uy, fling.ux) : Math.atan2(p.pos.y, p.pos.x)) + (Math.random() * 2 - 1) * (flung ? 0.1 : 0.25), ux = Math.cos(a), uy = Math.sin(a);
+      const edge = outlineAlongRay(ux, uy) + p.bound + CONFIG.pullOutClear, need = Math.max(edge - (p.pos.x * ux + p.pos.y * uy), 0.1) * R / S; // how far out it has to go (m), along its way out (the pulled one: the way it was pulled)
+      const vz = CONFIG.pullOutUp, t = (vz + Math.sqrt(vz * vz + 2 * g * z)) / g, vh = need / t * (CONFIG.pullOutPush || 1) * (1 + Math.random() * 0.3); // gets there by the time it lands
+      const v = new CANNON.Vec3(ux * vh, -uy * vh, vz), sp = CONFIG.pullOutTumble, ta = Math.random() * Math.PI * 2;
+      b.flyV = { v, w: new CANNON.Vec3(Math.cos(ta) * sp * (0.5 + Math.random()), Math.sin(ta) * sp * (0.5 + Math.random()), (Math.random() * 2 - 1) * sp) }; b.fallOut = true;
+    });
+  },
+  topScreen(p, z) { // the piece's top face as drawn (or the face at height z, block-local px: -T/2 its underside), in screen px (for the glow at the end, drawn over the blocks)
+    const b = blocks[p.id], m = b && (b.inset && b.inset.visible ? b.inset : b.full); if (!m || !camera || !m.userData.pts) return null;
+    const { T } = units(), v = new THREE.Vector3(), h = z ?? T / 2;
+    return m.userData.pts.map(q => { v.set(q.x, -q.y, h).applyMatrix4(m.matrixWorld).project(camera); return { x: (v.x + 1) / 2 * W, y: (1 - v.y) / 2 * H }; });
+  },
+  bottomScreen(p) { const { T } = units(); return this.topScreen(p, -T / 2); },
+  groundScreen(pts, z = 0) { // page points (screen px) on the ground (or at height z px), as drawn in 3D
+    if (!camera) return null; const v = new THREE.Vector3();
+    return pts.map(q => { v.set(q.x, -q.y, z).project(camera); return { x: (v.x + 1) / 2 * W, y: (1 - v.y) / 2 * H }; });
+  },
+  trapOut: w => trapOut(w),
   pickAt(x, y) { // the piece drawn under screen point (x, y), as seen in 3D (for the ending: they're up off the page, so bigger and shifted from their flat spots)
     if (!camera || !renderer) return null;
     const nx = x / W * 2 - 1, ny = -(y / H) * 2 + 1, a = new THREE.Vector3(nx, ny, -1).unproject(camera), z = new THREE.Vector3(nx, ny, 1).unproject(camera), rc = new THREE.Raycaster(a, z.sub(a).normalize()); // (the ray through that pixel, near to far: the tilted view's camera isn't where three.js would start it)
