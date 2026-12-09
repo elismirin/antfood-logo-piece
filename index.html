@@ -274,7 +274,7 @@ const CONFIG = {
   stackFriction: 0.5,         // let go on top of another piece (3D): its fall is real physics. How grippy blocks are on each other and the ground...
   stackBounce: 0.02,          // ...how bouncy (almost not: pieces resting on each other kept making tiny bounces, and a clatter each time. 2026-12-04, Eli)...
   jostleMinStrength: 0.8, jostleSpeed: 0.45, jostleGapMs: 450, // (was 0.5 / 0.6 / no gap: tracks with steady noisy texture kept them hopping. 2026-12-04, Eli) // the piece in hand's music buzz doesn't shake what sits on it; only its track's loud hits (this strong, 0..1) knock it, up to this hard (m/s)
-  pickUprightMs: 220,         // picked up while lying tipped or upside down: it turns upright in the hand over this long
+  pickUprightMs: 350,         // picked up while lying tipped or upside down: it turns upright in the hand over this long (was 220: 2026-12-08, Eli: "a little slower")
   holdClearance: 0.6,         // held over other pieces, it floats this many block-thicknesses above them
   stackClatterVolume: 1.26, stackClatterMinSpeed: 0.3, stackClatterFullSpeed: 1.2, // ...its knocks play the clatter, for knocks at least this hard (m/s), louder the harder: full (this loud vs the throw) from this hard on
   stackClatterGapMs: 150,     // ...and no more often than this per piece
@@ -306,6 +306,14 @@ const CONFIG = {
   // Springs: overshoot a hair and settle. hz = how fast; damping below 1 overshoots (lower = more bounce)
   explodeSpringHz: 1.5, explodeSpringDamping: 0.8, /* was 1.8 / 0.62: heavier, less bounce */ // pieces flying out at the explosion (explodeMs is how long each takes)
   explodeStaggerMs: 110,      // pieces leave up to this long after each other, not all in the same instant. 0 = together
+  // turning (2026-12-08, Eli: "dont have them rotate as you drag - just have them rotate into the correct spot when you click donw on them to pick up ...
+  // it should swivel into the correct orientation ... there should be a slight soft overshoot and bounce back by maybe 10 degrees or maybe a bit less.
+  // make the bounce back feel kinda elastic"). Loose pieces keep whatever angle they landed or were knocked to. (Was: turning back to upright bit by bit as dragged toward the spot)
+  swivelMs: 170,              // picked up: it swivels upright (the shortest way round) over about this long, plus...
+  swivelPerTurnMs: 140,       // ...this much more for a half turn (less for a smaller one)...
+  swivelOvershootDeg: 5,      // ...swinging past upright by this much (less for a small turn: at most 40% of it)... (was 8: 2026-12-08, Eli: "overshoot to -5 and come back to +2")
+  swivelWobbleMs: 150,        // ...then springing back elastically: one wobble this long (was 210: "have the bounceback happen a bit faster")...
+  swivelDecayMs: 82,          // ...dying away this fast (was 110; with the wobble, this sets the swing back: 5° past, then 2° the other way)
   clickSpringHz: 6, clickSpringDamping: 0.45, // a piece clicking into its spot
   clickCarry: 0.5,            // how much of its dragging speed it carries into the click (more = bigger overshoot)
   stitchStaggerMs: 30,        // the cracks stitch shut piece by piece, this far apart. 0 = all at once
@@ -1236,11 +1244,11 @@ function slideOff(p) { // let go: on another piece with its middle off it, it sl
   const from = { ...p.pos }; let moved = false;
   for (let k = 0; k < 12; k++) {
     let any = false;
-    for (const q of others) { const v = sepVec(piecePts(q), piecePts(p)); if (v) { const L = Math.hypot(v.x, v.y) || 1, m = 0.01 / L + 1; p.pos = { x: p.pos.x + v.x * m, y: p.pos.y + v.y * m }; p.angle = ruleAngle(p); any = moved = true; } }
+    for (const q of others) { const v = sepVec(piecePts(q), piecePts(p)); if (v) { const L = Math.hypot(v.x, v.y) || 1, m = 0.01 / L + 1; p.pos = { x: p.pos.x + v.x * m, y: p.pos.y + v.y * m }; any = moved = true; } }
     if (!any) break;
   }
   clampOnScreen(p);
-  const to = { ...p.pos }; p.pos = from; p.angle = ruleAngle(p);
+  const to = { ...p.pos }; p.pos = from;
   if (moved) { p.slideOff = { from, to, t0: performance.now() }; p.goal = { ...to }; }
 }
 
@@ -1274,6 +1282,21 @@ function scatter() {
 // ---- Spec rules ----
 // Rotation: angle away from correct = start angle × (current distance ÷ start distance)
 // (never more than half a turn off: after the pieces had been knocked about, one could spin round several times on its way in. 2026-12-04, Eli)
+function swivelStart(p) { // picked up: swivel upright, the shortest way round, past it a little, then an elastic spring back
+  const a0 = Math.atan2(Math.sin(p.angle), Math.cos(p.angle)), turn = Math.abs(a0);
+  p.angle = a0;
+  if (turn < 0.002) { p.swivel = null; p.angle = 0; return; }
+  const over = Math.min(CONFIG.swivelOvershootDeg * Math.PI / 180, turn * 0.4) * -Math.sign(a0); // (past upright, the way it was turning)
+  p.swivel = { t0: performance.now(), a0, over, ms: CONFIG.swivelMs + CONFIG.swivelPerTurnMs * turn / Math.PI };
+}
+function swivelStep(p, now) {
+  const s = p.swivel; if (!s) return;
+  const t = now - s.t0;
+  if (t < s.ms) { const u = t / s.ms, e = 1 - Math.pow(1 - u, 3); p.angle = s.a0 + (s.over - s.a0) * e; return; } // fast, then easing into the far side of upright
+  const t2 = t - s.ms, k = Math.exp(-t2 / CONFIG.swivelDecayMs);
+  p.angle = s.over * k * Math.cos(2 * Math.PI * t2 / CONFIG.swivelWobbleMs); // springing back past it and settling
+  if (k < 0.01) { p.angle = 0; p.swivel = null; }
+}
 function ruleAngle(p) { return Math.max(-Math.PI, Math.min(Math.PI, p.startAngle * (distToSlot(p) / p.startDist))); }
 
 // Opacity: 0% at screen edge → ~75% at the outline (driven by distance to the outline);
@@ -1853,7 +1876,7 @@ function draw(now) {
       const dp = !held && use3D() && Scene3D.dropPose?.(p);
       if (dp) { // falling onto the others (real physics), or leaning where it landed: the 3D says where it is
         let a = dp.angle; while (a - p.angle > Math.PI) a -= 2 * Math.PI; while (a - p.angle < -Math.PI) a += 2 * Math.PI;
-        p.pos = dp.pos; p.angle = a; p.goal = { ...p.pos }; p.vel = null;
+        p.pos = dp.pos; p.angle = a; p.goal = { ...p.pos }; p.vel = null; p.swivel = null; // (let go mid-swivel: the physics has it from here)
         // at rest: the turn rule starts fresh from here (the shortest way back to upright, from where it lies) for when it's picked up
         if (dp.done) { a = Math.atan2(Math.sin(a), Math.cos(a)); p.angle = a; p.startAngle = a; p.startDist = Math.max(distToSlot(p), 0.05); }
         // knocked, tumbled or left near its own spot, partly sunk into the logo or with most of it over its slot, roughly lined up, nothing in the way:
@@ -1899,7 +1922,7 @@ function draw(now) {
         }
       }
       trackVelocity(p, dt);
-      p.angle = ruleAngle(p);
+      swivelStep(p, now); // (turns only when picked up: see swivelStart)
       updateTilt(p, dt, held && !p.clicked);
     });
     stackLevels();
@@ -2082,6 +2105,7 @@ canvas.addEventListener('pointerdown', e => {
   drag = { piece: p, off: { x: p.pos.x - L.x, y: p.pos.y - L.y }, id: e.pointerId, lift: 0, liftMax: touchInput ? CONFIG.touchLiftPx : 0, t0: p.clicked ? null : performance.now(), pt }; // (by touch: from the moment it's pressed, the piece floats up above the finger over touchLiftMs, even if the finger stays still. 2026-12-07, Eli: "it should start moving right when you immediately click it". One sitting in its spot waits for the finger to move, so a tap doesn't lift it out)
   p.slideOff = null; p.wrongAt = 0; p.checkWrong = false; p.wrongPending = false; if (use3D()) Scene3D.pickedUp?.(p); // anything leaning on the others falls again
   playOneShot('pickUp');
+  swivelStart(p);
   layerStart(p);
   pieces.splice(pieces.indexOf(p), 1); pieces.push(p); // bring to front
   try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
@@ -2177,7 +2201,7 @@ let restartAt = -1e9; // when the last restart happened: clicks right after it a
 function restart() {
   vibrateSound(false);
   layersStopAll();
-  pieces.forEach(p => { p.pos = { ...p.slot }; p.angle = 0; p.placed = false; p.clicked = false; p.goal = null; p.slideOff = null; p.base = 0; p.wasInside = undefined; p.lastTarget = undefined; p.fadeOff = 0; p.gapClips = makeGapClips(p, 1); p.gapE = undefined; p.vel = null; p.sv = null; p.prevPos = null; p.tilt = 0; p.tiltV = 0; p.lift = 0; p.vib = 0; p.presses = null; });
+  pieces.forEach(p => { p.pos = { ...p.slot }; p.angle = 0; p.placed = false; p.clicked = false; p.goal = null; p.slideOff = null; p.base = 0; p.wasInside = undefined; p.lastTarget = undefined; p.fadeOff = 0; p.gapClips = makeGapClips(p, 1); p.gapE = undefined; p.vel = null; p.sv = null; p.prevPos = null; p.tilt = 0; p.tiltV = 0; p.lift = 0; p.vib = 0; p.presses = null; p.swivel = null; });
   flight3d = false; window.Scene3D?.reset();
   frags.length = 0; ghosts.length = 0; shockStart = null; seamStart = null; settleStart = null; buildGrid();
   phase = 'intro'; crackStart = null; rise = null; endRipplesAt = null; endLockUntil = 0; endRipples = []; chordCut();
