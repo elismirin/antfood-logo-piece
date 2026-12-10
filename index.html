@@ -718,8 +718,14 @@ const AUDIO = {
   clatterQuiet: 0.35,      // clatter volume for the softest hit (the hardest is full), so soft taps sit back
   clatterFullSpeed: 3,     // ...full volume from a hit this hard (m/s)
   holdDuckDb: 6,          // while a piece is held, every other layer is this much quieter (dB; was 5)...
-  holdBoostDb: 2,         // ...and the held one this much louder (2026-12-06, Eli)...
+  holdBoostDb: 4,         // ...and the held one this much louder, over its spot (2026-12-06, Eli; 2 → 4: 2026-12-09, Eli: "increase loudness at correct point")...
   holdDuckMs: 120,        // ...dipping and coming back with this smoothing (ms)
+  holdFarDb: 15,          // (1 → 5: 2026-12-09, Eli: "decrease volume like 4 more db at edges"; 5 → 11 for -17 dB at the edge: "go -17 deb at edges"; 11 → 15 for -21: "make it -21") the held one by how near its spot it is (2026-12-09, Eli: "it should increase in volume as it gets closer to the spot ... the spot is like full volume, and then maybe
+                          // like 1 dB below whatever the rest of them are at when they're in the logo, when it's at the maximum distance away"): holdBoostDb over its spot, this far under
+                          // the others (holdDuckDb) at the farthest it can be from it (the farthest corner of the screen), in dB along the way
+  holdPan: 0.8,           // ...and panned left/right with where it is across the screen, this much at the edges (1 = all the way) (2026-12-09, Eli)
+  holdPanMs: 15,          // ...following it with this smoothing (ms; was 60), and easing back to the middle when let go
+  holdFollowMs: 15,       // the held one's level follows how near its spot it is this quickly (ms; it had the 120 ms dip smoothing) (2026-12-09, Eli: "make sure the changes update really quickly as its being dragged around")
   // the ending, rising one at a time (2026-12-08, Eli: "one pieces rises at a time and you can hear the pieces thats risen way louder than the others"):
   riseSpotBoostDb: 3,     // the one rising now: its loop this much louder...
   riseSpotDuckDb: 10,     // ...the other pieces' loops this much quieter...
@@ -837,6 +843,22 @@ function layerStart(p) { layersStartAll(); layerWant[p.id] = 1; } // fade its la
 function layerStop(p) { layerWant[p.id] = 0; }                    // fade its layer out
 // while you hold a piece, every other layer dips a little, so the one in your hand is always the loudest (2026-12-06, Eli)
 const layerDuck = {};
+const layerPan = {}; // each layer's pan now (-1 left .. 1 right), set on its event's channel group
+function holdNearDb(p) { // the held piece's level (dB): holdBoostDb over its spot, holdFarDb under the others at the farthest it could be from it
+  const W = canvas.clientWidth, H = canvas.clientHeight, s = p.slot;
+  const far = Math.max(...[[0, 0], [W, 0], [0, H], [W, H]].map(([x, y]) => { const L = toLogo(x, y); return Math.hypot(L.x - s.x, L.y - s.y); }), 0.01);
+  const u = Math.min(distToSlot(p) / far, 1);
+  return AUDIO.holdBoostDb + (-AUDIO.holdDuckDb - AUDIO.holdFarDb - AUDIO.holdBoostDb) * u;
+}
+function holdPanOf(p) { const W = canvas.clientWidth, x = toScreen(p.pos).x; return Math.max(-1, Math.min(1, (x - W / 2) / (W / 2))) * AUDIO.holdPan; }
+function panUpdate(id, want, dt) {
+  const p0 = layerPan[id] ?? 0; if (p0 === want) return; // (never touched while it's in the middle: left as FMOD has it)
+  const k = 1 - Math.exp(-dt / AUDIO.holdPanMs), p = Math.abs(want - p0) < 0.002 ? want : p0 + (want - p0) * k;
+  // as a balance, set straight on its mix (FMOD's setPan drops a stereo sound 3 dB in the middle: every layer was quieter): the far side turns down, the near side stays full
+  const gL = p > 0 ? 1 - p : 1, gR = p < 0 ? 1 + p : 1;
+  try { const cg = layerInst[id].getChannelGroup(); if (!cg) return; const ins = (cg._ins ??= cg.getMixMatrix([], {}, {}, 0)?.inchannels || 2);
+    cg.setMixMatrix(ins === 1 ? [gL, gR] : [gL, 0, 0, gR], 2, ins, 0); layerPan[id] = p; } catch (e) {}
+}
 function layersUpdate(dt) { // called every frame: move each layer's volume toward where it should be
   const held = phase === 'play' && drag && drag.piece ? drag.piece.id : null, dip = Math.pow(10, -AUDIO.holdDuckDb / 20), boost = Math.pow(10, AUDIO.holdBoostDb / 20);
   const spot = held === null && phase === 'rising' && rise && !rise.slammed ? rise.spot : null, db = x => Math.pow(10, x / 20); // (the ending: the one rising now is the loud one)
@@ -844,7 +866,9 @@ function layersUpdate(dt) { // called every frame: move each layer's volume towa
   for (const id of Object.keys(layerInst)) {
     const want = layerWant[id], v = layerVol[id], d0 = layerDuck[id] ?? 1, dWant = held !== null ? (+id === held ? boost : dip) : spot !== null ? (+id === spot ? db(AUDIO.riseSpotBoostDb) : +id === AUDIO.layer5Id ? db(-AUDIO.riseSpotDuckFinalDb) : db(-AUDIO.riseSpotDuckDb)) : 1;
     const sw = +id === AUDIO.layer5Id && phase === 'rising' && rise ? db(AUDIO.finalSwellFromDb + (AUDIO.finalSwellToDb - AUDIO.finalSwellFromDb) * (rise.glow || 0)) : 1; // (the final layer: louder as the glow grows)
-    const dW = dWant * sw, d = Math.abs(dW - d0) < 0.002 ? dW : d0 + (dW - d0) * k; layerDuck[id] = d;
+    const near = +id === held ? holdNearDb(drag.piece) : null; // (held: louder the nearer its spot)
+    const kk = near !== null ? 1 - Math.exp(-dt / AUDIO.holdFollowMs) : k, dW = (near !== null ? db(near) : dWant) * sw, d = Math.abs(dW - d0) < 0.002 ? dW : d0 + (dW - d0) * kk; layerDuck[id] = d;
+    panUpdate(id, +id === held ? holdPanOf(drag.piece) : 0, dt);
     if (v === want && d === d0) continue; // (dW: with the swell)
     const step = dt / (want > v ? (layerFadeIn[id] || AUDIO.layerFadeInMs) : (layerFadeOut.all || AUDIO.layerFadeOutMs));
     layerVol[id] = want > v ? Math.min(v + step, want) : Math.max(v - step, want);
