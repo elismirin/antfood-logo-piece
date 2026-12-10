@@ -773,7 +773,10 @@ function stackWorld() { // the ground, the screen edges and block materials, for
   const w = W / S, h = H / S, t = 1, eh = 2; // the screen edges: walls just outside them
   staticBox(world, gm, -t / 2, -h / 2, eh / 2, t / 2, h / 2 + t, eh / 2); staticBox(world, gm, w + t / 2, -h / 2, eh / 2, t / 2, h / 2 + t, eh / 2);
   staticBox(world, gm, w / 2, t / 2, eh / 2, w / 2 + t, t / 2, eh / 2); staticBox(world, gm, w / 2, -h - t / 2, eh / 2, w / 2 + t, t / 2, eh / 2);
-  return { world, bm };
+  // the ending, a piece pulled out: the rest, falling out onto the ground, bounce a little (2026-12-10, Eli: "make the pieces bounce a little bit more when you pull sa piece out during the ifnal seqwuence")
+  const fm = new CANNON.Material('fallOut'), fb = CONFIG.pullOutBounce ?? CONFIG.stackBounce;
+  [gm, bm, fm].forEach(m => world.addContactMaterial(new CANNON.ContactMaterial(m, fm, { friction: CONFIG.stackFriction, restitution: fb })));
+  return { world, bm, fm };
 }
 function prism(poly, z0, z1) { // a flat convex shape (meters, y up), from z0 up to z1. Returns { shape, offset }: built round its own middle (the physics wants that)
   const P = poly.reduce((t, a, i) => { const b = poly[(i + 1) % poly.length]; return t + a.x * b.y - b.x * a.y; }, 0) < 0 ? poly.slice().reverse() : poly, n = P.length, verts = [], faces = [];
@@ -805,7 +808,7 @@ function newBlock(bm) {
   return body;
 }
 function liveBuild(p) { // a fresh world from where everything is now, with p just picked up (in hand)
-  const { world, bm } = stackWorld();
+  const { world, bm, fm } = stackWorld();
   const riding = new Set();
   const grow = r => pieces.forEach(q => { if (!riding.has(q) && q !== p && !q.clicked && blocks[q.id] && !blocks[q.id].flyV && restsOn(q, r)) { riding.add(q); grow(q); } });
   if (p) grow(p); // (p null: nothing in hand, everything loose)
@@ -817,7 +820,7 @@ function liveBuild(p) { // a fresh world from where everything is now, with p ju
       // in its slot: solid, flush with the ground
       const o = new CANNON.Body({ mass: 0, material: bm }); addShapes(o, q); meshPose(b.full, o); world.addBody(o); return;
     }
-    const body = newBlock(bm); addShapes(body, q); meshPose(b.full, body);
+    const body = newBlock(b.fallOut ? fm : bm); addShapes(body, q); meshPose(b.full, body); // (falling out: bouncier)
     const r = riding.has(q), stand = !r && standing(b.full); // standing on its edge: as tall as the piece in hand, so it can be knocked over by it (2026-12-07, Eli)
     // only what lies on the piece in hand touches it (and what's standing up); it floats over everything else
     if (!r && !stand) body.collisionFilterMask = ~32;

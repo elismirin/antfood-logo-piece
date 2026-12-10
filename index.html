@@ -154,14 +154,15 @@ const CONFIG = {
   riseDragMaxPx: 20,          // dragged: never more than this far from where it'd be (ref px; where nothing is in the way, e.g. outward)…
   riseDragPastPx: 5,          // ...and no further once it has bumped this far into a neighbor (briefly 17 and 2, then back: 2026-12-08, Eli)
   riseDragFollowMs: 35,       // (it follows the pointer this closely, and slides back home this fast when let go)
-  risePullOutEdge: 0.85,      // pulled on most of the way to the screen's edge (this share of the way from where it was pressed: 2026-12-08, Eli: "you should be almost
+  risePullOutEdge: 0.765,     // (0.85 → 0.765, 10% less pull: 2026-12-10, Eli: "make it 10% easier to pull out a piece and hvae them all fall apart") pulled on most of the way to the screen's edge (this share of the way from where it was pressed: 2026-12-08, Eli: "you should be almost
                               // dragging your mosue to the endge of the screen before the they fall out"; was 70 px past where it stopped)...
-  risePullOutMinPx: 200,      // ...and never less than this far (screen px; on a small screen, at most 95% of the way to the edge): it comes out in your hand, and the rest fall (2026-12-08, Eli: "if you pull really far to one side,
+  risePullOutMinPx: 180,      // (200 → 180, the same 10%) ...and never less than this far (screen px; on a small screen, at most 95% of the way to the edge): it comes out in your hand, and the rest fall (2026-12-08, Eli: "if you pull really far to one side,
                               // like to the max and then keep going further that piece should pul out and all the other pieces should fall down outside of the logo and fall
                               // back onto the ground. play the mous erelease sound ... you should keep holding the one you pulled out unless you drop it")
   pullOutClear: 0.35,         // ...each thrown out just far enough to land this far clear of the logo's edge (logo units; it may slide or bounce further)...
   pullOutUp: 2.6,             // ...with a hop up first, enough to clear the logo's rim when they're still low (m/s)...
   pullOutTumble: 10,          // ...tumbling as it goes, so it comes down clattering on its edges and corners (rad/s; was 3: 2026-12-08, Eli: "a bit more of an explosion so they end up clatter on their edges more")
+  pullOutBounce: 0.3,         // ...and bounce this much as they land and knock about (the ground and the other blocks are 0.02, nearly dead) (2026-12-10, Eli)
   pullOutPush: 1.4,           // ...and thrown this much harder than just far enough (was 1: more of an explosion)
   pullOutClatters: false,     // with the allFallOut sound playing: no clatters of their own as they land (true: both)
   pullOutClatterGain: 0.9,    // ...clattering as they land on edges and corners, about this loud (1 = a full throw clatter), and no face thuds
@@ -714,7 +715,9 @@ const AUDIO = {
   layer5Id: 99,            // the final layer's slot alongside the piece loops (those use the piece numbers 0, 1, 2...: this stays clear of them)
   layerFadeOutMs: 300,     // piece index → its looping layer. Plays while held; keeps playing if it's clicked in when let go
   downbeatLayer: 0,  // minilayer1 (top-left piece, the bass-heavy one): a ghost on the 1 of every measure, whatever the audio level (piece number from 0; 2026-12-05, Eli). The 4-piece cut used 2, its bass loop. null = off
-  bufferSize: 1024, // samples per block (2 blocks). 512 ≈ 21 ms delay, 1024 ≈ 43 ms, 2048 ≈ 85 ms. (Was 512: busy frames, like the explosion, could run past it and the sound buzzed. 2026-12-04, Eli)
+  bufferSize: 2048, // (1024 → 2048: 2026-12-10, Eli heard a little "brrr" on the live page, with Ableton loading in the background. FMOD mixes on the page's main thread, a block at a time, two
+                    // blocks deep: if a frame or the computer stalls longer than one block, the browser plays the last block again. 2048 is ~43 ms of slack instead of ~21, for
+                    // ~21 ms more delay on every sound. Try another size with ?buf=1024 (or 512/4096) on the page's address) samples per block (2 blocks). 512 ≈ 21 ms delay, 1024 ≈ 43 ms, 2048 ≈ 85 ms. (Was 512: busy frames, like the explosion, could run past it and the sound buzzed. 2026-12-04, Eli)
   clatterQuiet: 0.35,      // clatter volume for the softest hit (the hardest is full), so soft taps sit back
   clatterFullSpeed: 3,     // ...full volume from a hit this hard (m/s)
   holdDuckDb: 6,          // while a piece is held, every other layer is this much quieter (dB; was 5)...
@@ -778,6 +781,7 @@ async function initAudio() {
     const FMOD = await createFMOD({ INITIAL_MEMORY: 64 * 1024 * 1024, window }); // FMOD unlocks audio on the first click
     AUDIO.load.engine = true; AUDIO.load.lastProgress = performance.now();
     const sys = FMOD.Studio_System_Create(), core = sys.getCoreSystem();
+    { const b = +new URLSearchParams(location.search).get('buf'); if ([256, 512, 1024, 2048, 4096].includes(b)) AUDIO.bufferSize = b; } // (?buf=: try a size)
     core.setDSPBufferSize(AUDIO.bufferSize, 2); // smaller = less delay, but too small can crackle
     core.setSoftwareFormat(48000, FMOD.SPEAKERMODE_STEREO, 0);
     try { core.setStreamBufferSize(256 * 1024, FMOD.TIMEUNIT_RAWBYTES); } catch (e) {} // more for any streaming sound to play from (a starved stream repeats a sliver: buzzing)
