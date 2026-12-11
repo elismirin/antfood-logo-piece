@@ -785,6 +785,7 @@ async function initAudio() {
     core.setDSPBufferSize(AUDIO.bufferSize, 2); // smaller = less delay, but too small can crackle
     core.setSoftwareFormat(48000, FMOD.SPEAKERMODE_STEREO, 0);
     try { core.setStreamBufferSize(256 * 1024, FMOD.TIMEUNIT_RAWBYTES); } catch (e) {} // more for any streaming sound to play from (a starved stream repeats a sliver: buzzing)
+    if (/[?&]record\b/.test(location.search)) try { await import('./recorder.js?v=' + Date.now()); window.Rec.beforeInit(sys, core, FMOD, { bufferSize: AUDIO.bufferSize }); } catch (e) { console.warn('recorder not here (only on the local copy)', e); window.Rec = undefined; } // (?record: the multitrack recorder for videos, see recorder.js. The normal page never loads it)
     sys.initialize(1024, FMOD.STUDIO_INIT_NORMAL, FMOD.INIT_NORMAL, null);
     prewarmOutput(FMOD);
     document.addEventListener('visibilitychange', () => { if (document.hidden) core.mixerSuspend(); else { core.mixerResume(); unlockAudio(); } });
@@ -806,8 +807,12 @@ async function initAudio() {
       const d = get(path) || (key === 'fallOut' ? get('event:/New Event') : null); // (allFallOut was saved as "New Event" at first)
       if (d) AUDIO.desc[key] = d; else console.warn('FMOD: event not found: ' + path);
     }
+    AUDIO.system = sys; AUDIO.FMOD = FMOD; AUDIO.core = core;
+    { let last = null, runSince = 0; const poll = setInterval(() => { // measure how late each loop starts (see layerLag), once the sounds are in and the audio is running
+      if (layerLagState === 'done') { clearInterval(poll); return; } if (layerLagState !== 'todo' || !samplesLoaded()) return;
+      const c = dspClock(); if (c !== null && last !== null && c > last) { if (!runSince) runSince = performance.now(); else if (performance.now() - runSince > 1200) measureLayerLags(); } last = c; }, 250); } // (a second or so after the audio wakes, away from the first click, 2026-12-10)
+    window.Rec?.attach(sys);
     setInterval(() => sys.update(), 20);
-    AUDIO.system = sys; AUDIO.FMOD = FMOD;
     try { AUDIO.master = sys.getBus('bus:/'); } catch (e) { console.warn('FMOD: no master bus', e); }
     setVolume(AUDIO.volume);
     const missing = Object.keys(AUDIO.events).filter(k => AUDIO.events[k] && !AUDIO.desc[k]);
@@ -828,16 +833,55 @@ function setVolume(v) {
   el.addEventListener('keydown', e => e.stopPropagation()); } // its arrow keys don't reach the game's keys
 const layerInst = {}; // piece index → its loop (all running together, silent until wanted)
 const layerVol = {}, layerWant = {};
-function layersStartAll() { // when the first piece is picked up (2026-12-04, Eli): start every loop at zero volume in the same instant
+// Some loops start late in FMOD, so "the same instant" wasn't: minilayer4 (its two tracks and compressor) always began 4096 samples (2 mix blocks, about 85 ms) after
+// the rest (2026-12-10, Eli: "it sounds like some of the loops are not playing exactly in sync ... i swear these loops are just slightly off"). So once the sounds are in
+// and the audio is running, each loop is started once, silently, to measure how late its sound starts; layersStartAll then starts the late ones first and the rest that
+// much later, so every loop's sound begins on the same sample.
+const layerLag = {}; let layerLagState = 'todo', layerStartToken = null; // event key → samples late; todo → measuring → done
+const fmodV = f => { const o = {}; const r = f(o); return o.val !== undefined ? o.val : r; };
+function dspClock() { try { AUDIO.mcg = AUDIO.mcg || fmodV(o => AUDIO.core.getMasterChannelGroup(o)); return AUDIO.mcg.getDSPClock({}, {}).dspclock; } catch (e) { return null; } }
+function firstStart(inst) { // when (on the output's sample clock) an instance's sound began, going by where it's playing now (null: not playing yet)
+  let best = null; const now = dspClock(); if (now === null) return null;
+  const walk = g => { const n = fmodV(o => g.getNumChannels(o)); for (let k = 0; k < n; k++) { const pos = fmodV(o => g.getChannel(k, o)).getPosition(AUDIO.FMOD.TIMEUNIT_PCM); if (pos > 0 && (best === null || now - pos < best)) best = now - pos; }
+    const ng = fmodV(o => g.getNumGroups(o)); for (let k = 0; k < ng; k++) walk(fmodV(o => g.getGroup(k, o))); };
+  try { walk(fmodV(o => inst.getChannelGroup(o))); } catch (e) { return null; } return best;
+}
+function measureLayerLags() {
+  layerLagState = 'measuring';
+  const keys = [...new Set(Object.values(AUDIO.layers))].filter(k => AUDIO.desc[k]), t0 = performance.now();
+  const insts = keys.map(k => { const i = AUDIO.desc[k].createInstance(); i.setVolume(0); i.start(); return i; }); AUDIO.system.update();
+  const check = () => {
+    const s = insts.map(firstStart); if (s.some(x => x === null) && performance.now() - t0 < 3000) { setTimeout(check, 50); return; }
+    insts.forEach(i => { try { i.stop(AUDIO.FMOD.STUDIO_STOP_IMMEDIATE); i.release(); } catch (e) {} });
+    if (s.some(x => x === null)) { layerLagState = 'todo'; return; } // (the audio stalled: try again later)
+    const m = Math.min(...s); keys.forEach((k, j) => { layerLag[k] = s[j] - m; }); layerLagState = 'done';
+  };
+  setTimeout(check, 300);
+}
+function layersStartAll() { // when the first piece is picked up (2026-12-04, Eli): start every loop at zero volume, their sounds beginning on the same sample
   if (!AUDIO.system || Object.keys(layerInst).length) return;
+  const waves = {}; // how late it starts → its loops
   for (const [id, key] of Object.entries(AUDIO.layers)) {
     const d = AUDIO.desc[key]; if (!d) continue;
-    const inst = d.createInstance(); inst.setVolume(0); inst.start();
+    const inst = d.createInstance(); inst.setVolume(0);
     layerInst[id] = inst; layerVol[id] = 0; layerWant[id] = 0;
+    (waves[layerLag[key] || 0] = waves[layerLag[key] || 0] || []).push(inst);
   }
-  AUDIO.system.update();
+  const lags = Object.keys(waves).map(Number).sort((a, b) => b - a), c0 = dspClock();
+  if (lags.length < 2 || c0 === null) { Object.values(waves).flat().forEach(i => i.start()); AUDIO.system.update(); return; }
+  waves[lags[0]].forEach(i => i.start()); AUDIO.system.update(); // the latest first...
+  const token = layerStartToken = {}; let k = 1;
+  const step = () => { // ...then each of the others once the clock has moved on by the difference
+    if (layerStartToken !== token) return;
+    const c = dspClock(); let any = false;
+    while (k < lags.length && c - c0 >= lags[0] - lags[k]) { waves[lags[k]].forEach(i => i.start()); k++; any = true; }
+    if (any) AUDIO.system.update();
+    if (k < lags.length) setTimeout(step, 1);
+  };
+  step();
 }
 function layersStopAll() {
+  layerStartToken = null; // (loops still waiting to start: never mind)
   if (finalRun) clearTimeout(finalRun.stopTimer); layer5At = null; layer5Start = null; finalRun = null; layerFadeOut.all = 0;
   if (endingRun) { try { endingRun.inst.stop(AUDIO.FMOD.STUDIO_STOP_IMMEDIATE); endingRun.inst.release(); } catch (e) {} endingRun = null; }
   for (const id of Object.keys(layerInst)) { layerInst[id].stop(AUDIO.FMOD.STUDIO_STOP_IMMEDIATE); layerInst[id].release(); delete layerInst[id]; delete meter[id]; }
