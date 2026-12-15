@@ -306,9 +306,13 @@ const CONFIG = {
   phys3dBounce: 0.3,          // ground bounciness: 0 = dead, 1 = superball
   knockBounce: 0.5,           // pieces knocking into each other mid-throw: how bouncy (0 = dead, 1 = superball) (2026-12-04, Eli)
   knockFriction: 0.3,         // ...how grippy
+  knockRestingSpeed: 0.25,    // (2026-12-14, Eli) a throw where the piece touches another piece moving slower than this (m/s: lying still) is thrown again: that one can't react, so it looked like it buzzed or glitched through
+  knockMaxTouchFrames: 10,    // (2026-12-14, Eli: pieces buzzing on each other) a throw where the piece stays against another piece longer than this (1/120 s frames) is thrown again. Quick knocks still happen
+  throwRealShape: false,      // (off here: the curved notch round the circle breaks into thin slivers that made the throw unstable; on in the ES piece) the throw uses each piece's real shape (convex chunks), not the hull round it
   knockMinSpeed: 0.3,         // ...and a knock this hard (m/s) or harder plays a clatter
   knockContact: 2,            // ...which clatter: 0 Face, 1 Edge, 2 Corner
-  knockVolume: 1.0,           // ...and how loud (was 0.8: +2 dB, 2026-12-08, Eli: pieces hitting each other 2 dB louder)
+  knockVolume: 2.5,           // (1.6 → 2.5: +4 dB more, 2026-12-14, Eli: louder, matching ES)
+  pieceOnPieceDb: 8,          // (4 → 8, 2026-12-14, Eli: matching ES)          // (2026-12-14, Eli) a piece knocking into or landing on another piece after the throw (dropped, pushed, falling out): this many dB louder than on the ground
   heavyLandSpeed: 4.5,        // heavy landing: once a piece near the ground is moving slower than this (m/s, fastest point), the ground goes dead for it: no more hops, it just tips over and settles. Higher = sooner. 0 = off (2026-12-03, Eli)
   heavyFlatDeg: 8,             // ...and when its face meets the ground (within this many degrees of flat) it lands dead: no rocking, slide slowed
   heavySlide: 0.5,             // ...and keeps this much of its sideways slide
@@ -965,16 +969,51 @@ function riseBuildPlan(now) { // 'build': the turns laid out on the loops' bar l
   rise.slamAt = rise.build.endAt; // (until the final layer is in and says exactly)
   layer5At = rise.build.finalAt;
 }
-function finalStop() { // all five (the loops and the final layer) just stop, together, as its last pass ends, before the next downbeat (2026-12-04/05, Eli)
+function finalStop(atClock) { // all five (the loops and the final layer) just stop, together, as its last pass ends, before the next downbeat (2026-12-04/05, Eli)
+  // atClock (the output's sample clock): the loops cut, and the chord starts, on exactly that sample. It used to be "now", which a stale
+  // timeline position and a timer made ~95 ms after the loops had ended (2026-12-11, Eli: "a tiny delay between the ending of all the layer loops and final chord")
   if (!finalRun || finalRun.done) return;
   if (!finalRun.ending) { finalRun.ending = true; endingStart(1); }
   endingOut(); finalRun.done = true; clearTimeout(finalRun.stopTimer);
-  for (const id of Object.keys(layerInst)) { try { layerInst[id].setVolume(0); layerVol[id] = 0; layerWant[id] = 0; } catch (e) {} }
-  try { finalRun.inst.stop(AUDIO.FMOD.STUDIO_STOP_IMMEDIATE); } catch (e) {}
-  slamDown(performance.now()); // the pieces slam down, and the final chord rings out (2026-12-06, Eli)
+  const cut = atClock != null && dspClock() !== null ? atClock : null, insts = Object.values(layerInst);
+  for (const id of Object.keys(layerInst)) { try { if (cut === null || !atClockOn(layerInst[id], 0, cut)) layerInst[id].setVolume(0); layerVol[id] = 0; layerWant[id] = 0; layerDuck[id] = 1; } catch (e) {} } // (cut: silent from that sample; the volume left alone till then)
+  if (cut !== null) setTimeout(() => insts.forEach(i => { try { i.setVolume(0); } catch (e) {} }), 400); // (afterwards, quiet for good)
+  const fin = finalRun.inst; try { if (cut === null || !atClockOn(fin, 0, cut)) fin.stop(AUDIO.FMOD.STUDIO_STOP_IMMEDIATE); else setTimeout(() => { try { fin.stop(AUDIO.FMOD.STUDIO_STOP_IMMEDIATE); } catch (e) {} }, 400); } catch (e) {}
+  chordAtClock = cut; slamDown(performance.now()); chordAtClock = null; // the pieces slam down, and the final chord rings out (2026-12-06, Eli)
   try { AUDIO.system.update(); } catch (e) {} // now, not on the next 20 ms tick
 }
+// exact timing for the ending (2026-12-11): FMOD can hold an event's sound back until, or cut it at, a given sample of the output clock
+let chordAtClock = null;
+function atClockOn(inst, start, end) { // start / end: output sample clock (0: no delay / no cut). false if it can't
+  try { const cg = fmodV(o => inst.getChannelGroup(o)), pc = cg.getDSPClock({}, {}).parentclock, mc = dspClock(); if (mc === null) return false;
+    cg.setDelay(start ? pc + (start - mc) : 0, end ? pc + (end - mc) : 0, false); return true; } catch (e) { return false; }
+}
+function soundPos(inst) { // where an instance's sound is, in samples (null: not playing yet). The furthest along: near a loop's end FMOD has the next pass's sound lined up already, at 0
+  let p = null; const walk = g => { const n = fmodV(o => g.getNumChannels(o)); for (let k = 0; k < n; k++) { const v = fmodV(o => g.getChannel(k, o)).getPosition(AUDIO.FMOD.TIMEUNIT_PCM); if (typeof v === 'number' && (p === null || v > p)) p = v; }
+    const ng = fmodV(o => g.getNumGroups(o)); for (let k = 0; k < ng; k++) walk(fmodV(o => g.getGroup(k, o))); };
+  try { walk(fmodV(o => inst.getChannelGroup(o))); } catch (e) { return null; } return p;
+}
+function planFinalStop() { // the sample its last pass ends on, worked out from where its sound is; finalStop just before the mix that reaches it
+  const L = Math.round(finalRun.len * 48), p = soundPos(finalRun.inst), c = dspClock(); // (48 samples a ms: the output runs at 48 kHz)
+  if (p === null || c === null) { finalRun.stopPlan = 'timer'; finalRun.stopTimer = setTimeout(finalStop, Math.max(finalRun.len - (timelinePos(finalRun.inst) || 0) - AUDIO.endingLeadMs, 0)); return; }
+  const left = L - (p % L); if (left > L / 2) { finalStop(); return; } // (already past it: now)
+  const end = c + left, B = AUDIO.bufferSize || 2048; finalRun.stopPlan = end;
+  const step = () => { if (!finalRun || finalRun.done) return; const now = dspClock(); if (now === null || now + B >= end) finalStop(end); else finalRun.stopTimer = setTimeout(step, 2); };
+  step();
+}
+function alignFinal(now) { // the final layer lined up with the loops to the sample: it lands about 2 mix blocks late, and so does every seek (measured 2026-12-11), so the seek aims that far ahead
+  const a = finalRun.align, ref = Object.entries(layerInst).find(([id]) => +id !== AUDIO.layer5Id)?.[1];
+  const L = Math.round(finalRun.len * 48), pr = ref ? soundPos(ref) : null, p5 = soundPos(finalRun.inst);
+  const done = () => { finalRun.align = null; layerWant[AUDIO.layer5Id] = 1; }; // (in it fades, from here)
+  if (pr === null || p5 === null) { if (++a.tries > 10) done(); else a.at = now + 100; return; }
+  let d = (pr - p5) % L; if (d > L / 2) d -= L; if (d < -L / 2) d += L; // how far behind the loops it is (samples)
+  if (Math.abs(d) <= 96 || a.seeks >= 3) { done(); return; }
+  if (a.seeks) a.lag += d; // (still off: the seek's delay wasn't what we thought; learn it)
+  const t = timelinePos(finalRun.inst); if (t === null) { done(); return; }
+  finalRun.inst.setTimelinePosition(Math.max(0, Math.round(t + (d + a.lag) / 48))); AUDIO.system.update(); a.seeks++; a.at = now + 300;
+}
 function layer5Update(now) {
+  if (finalRun && !finalRun.done && finalRun.align && now >= finalRun.align.at) alignFinal(now);
   if (finalRun && !finalRun.done) {
     let pos = timelinePos(finalRun.inst);
     // just started: FMOD says 0 for a moment before it jumps to where the loops are. Read as a loop back to the top, that 0 used up the
@@ -996,8 +1035,8 @@ function layer5Update(now) {
         const endAt = finalRun.pass > 1 ? lastBars : Math.max(lastBars, Math.ceil((finalRun.startPos + 1) / measure) * measure);
         if (!finalRun.ending && pos >= endAt - lead) { finalRun.ending = true; endingStart(Math.max(len - endAt, measure)); }
         // the stop, timed to the millisecond just before the end (not left to the next frame, which could land after the downbeat)
-        if (!finalRun.stopTimer && pos > len / 2 && len - pos <= 300) finalRun.stopTimer = setTimeout(finalStop, Math.max(len - pos - lead, 0));
-        if (pos >= len - lead || wrapped) finalStop(); // (a late frame: stop now)
+        if (!finalRun.stopPlan && pos > len / 2 && len - pos <= 400) planFinalStop(); // (to the sample: see finalStop)
+        if (wrapped || (!finalRun.stopPlan && pos >= len - lead)) finalStop(); // (a late frame: stop now)
       }
       finalRun.lastPos = pos;
     }
@@ -1013,7 +1052,8 @@ function layer5Update(now) {
   const id = AUDIO.layer5Id; layerInst[id] = inst; layerVol[id] = 0; layerWant[id] = 1; layerFadeIn[id] = AUDIO.layer5FadeInMs; // the pulse and ghosts follow it
   const passes = rise?.build ? 1 : len && startPos > len * AUDIO.finalRepeatPast ? 2 : 1; // more than 75% through: once more, whole ('build': it's timed to end this pass)
   if (rise?.build) layerFadeIn[id] = CONFIG.riseFinalFadeMs;
-  finalRun = len ? { inst, len, startPos, lastPos: startPos, ending: false, done: false, pass: 1, passes, t0: now, synced: !(startPos > 0) } : null;
+  finalRun = len ? { inst, len, startPos, lastPos: startPos, ending: false, done: false, pass: 1, passes, t0: now, synced: !(startPos > 0), align: { at: now + 350, tries: 0, seeks: 0, lag: 2 * (AUDIO.bufferSize || 2048) } } : null;
+  if (finalRun) layerWant[id] = 0; // (silent until it's lined up with the loops: alignFinal)
   layer5Start = now;
   finalGrowMs = len ? Math.max(len - startPos + (passes - 1) * len, 1000) : 30000; // the logo grows over all of it (if its length can't be read: half a minute)
 }
@@ -1182,6 +1222,11 @@ const use3D = () => !!window.Scene3D?.ok;
 // a dropped piece first touches something (the ground, the logo's pocket, another piece): if that's anywhere over the logo
 // but not its own slot, a quick red flash (and a sound), "not here" (2026-12-04, Eli: when it hits, not when let go).
 // Not when it's mostly over its own slot: then it's about to fall in
+function wrongLeadMs() { // how far ahead of the touch the "wrong" sound is started: the output's delay before it's heard (FMOD's two buffers + the browser's and the device's own)
+  if (CONFIG.wrongLeadMs != null) return CONFIG.wrongLeadMs;
+  let dev = 0; try { const c = AUDIO.FMOD?.mContext; dev = ((c?.outputLatency || 0) + (c?.baseLatency || 0)) * 1000; } catch (e) {}
+  return 2 * (AUDIO.bufferSize || 2048) / 48 + dev;
+}
 window.pieceTouched = p => {
   if (!p.checkWrong) return; p.checkWrong = false;
   const P = piecePts(p);
@@ -1885,7 +1930,7 @@ function slamDown(now) { // on the final chord: down into place, whole
 function chordStart(now) { // the final chord: kept hold of (not fire-and-forget) so we can hear how loud it is as it rings out
   chordStop();
   const d = AUDIO.system && AUDIO.desc.chord; if (!d) return;
-  try { const inst = d.createInstance(); inst.start(); AUDIO.system.update(); chordRun = { inst, dsp: null, ref: 0, t0: now, endAt: now + 8000, last: now }; } catch (e) { chordRun = null; }
+  try { const inst = d.createInstance(); inst.start(); AUDIO.system.update(); if (chordAtClock !== null) atClockOn(inst, chordAtClock, 0); chordRun = { inst, dsp: null, ref: 0, t0: now, endAt: now + 8000, last: now }; } catch (e) { chordRun = null; } // (chordAtClock: on exactly that sample, see finalStop)
 }
 function chordStop() { if (!chordRun) return; try { chordRun.inst.release(); } catch (e) {} chordRun = null; } // (release: it plays on to its end, then FMOD frees it)
 function chordCut() { // restart: the chord stops at once, with a very short fade so it doesn't click (2026-12-08, Eli: "make sure the final chord cuts off as soon as it restarts")
@@ -2367,7 +2412,7 @@ canvas.addEventListener('pointerdown', e => {
   if (!p) return;
   const L = toLogo(pt.x, pt.y);
   drag = { piece: p, off: { x: p.pos.x - L.x, y: p.pos.y - L.y }, id: e.pointerId, lift: 0, liftMax: touchInput ? CONFIG.touchLiftPx : 0, t0: p.clicked ? null : performance.now(), pt }; // (by touch: from the moment it's pressed, the piece floats up above the finger over touchLiftMs, even if the finger stays still. 2026-12-07, Eli: "it should start moving right when you immediately click it". One sitting in its spot waits for the finger to move, so a tap doesn't lift it out)
-  p.slideOff = null; p.wrongAt = 0; p.checkWrong = false; p.wrongPending = false; if (use3D()) Scene3D.pickedUp?.(p); // anything leaning on the others falls again
+  p.slideOff = null; p.wrongAt = 0; p.checkWrong = false; p.wrongPending = false; p.wrongTok = null; if (use3D()) Scene3D.pickedUp?.(p); // anything leaning on the others falls again
   playOneShot('pickUp');
   swivelStart(p);
   layerStart(p);
@@ -2434,6 +2479,14 @@ function endDrag(e) {
   if (!p.clicked) { // let go outside its spot: pop, and its layer stops
     layerStop(p); playOneShot('drop');
     p.checkWrong = true; // when it lands: over the logo but not in its own slot → red flash (see pieceTouched)
+    // (2026-12-14, Eli: "the red flash and error sound effect to be played more immediately upon a piece hitting the ground/another piece"): the drop is worked out
+    // ahead, so if it's going to touch down in a wrong spot, the sound starts early enough to be heard right as it touches, and the flash comes on the touch.
+    // (Was: both waited for the first touch in the physics, and the sound then took the output's delay to be heard.) A landing that may slide in still waits and sees
+    { const land = use3D() && CONFIG.wrongPredict !== false ? Scene3D.predictLanding?.(p) : null;
+      if (land) { const sp = p.pos, sa = p.angle; p.pos = { x: land.x, y: land.y }; p.angle = land.angle; const P = piecePts(p), wrong = (sepVec(TRAP, P) || P.some(v => inPoly(TRAP, v.x, v.y))) && slotOverlap(p) < CONFIG.fallInOverlap && !canSlideIn(p); p.pos = sp; p.angle = sa;
+        if (wrong) { const tok = p.wrongTok = {}; p.checkWrong = false; const ok = () => p.wrongTok === tok && !p.clicked && drag?.piece !== p;
+          setTimeout(() => { if (ok()) playOneShot('wrong'); }, Math.max(0, land.ms - wrongLeadMs()));
+          setTimeout(() => { if (ok()) p.wrongAt = performance.now(); }, land.ms); } } }
     // (3D: it falls for real, onto the ground, the others, or into the logo's pocket)
     if (use3D() && Scene3D.released?.(p)) { canvas.style.cursor = 'grab'; checkPlaced(p); return; }
     const onOther = pieces.some(q => q !== p && onGround(q) && Math.hypot(q.pos.x - p.pos.x, q.pos.y - p.pos.y) < q.bound + p.bound && sepVec(piecePts(q), piecePts(p)));

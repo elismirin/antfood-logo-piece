@@ -203,11 +203,12 @@ function simulate(p, tries) {
   faces.push([...Array(n).keys()].map(i => n + i)); faces.push([...Array(n).keys()].reverse());
   for (let i = 0; i < n; i++) { const j = (i + 1) % n; faces.push([i, j, n + j, n + i]); }
   const shape = new CANNON.ConvexPolyhedron({ vertices: verts, faces });
-  const body = new CANNON.Body({ mass: 0.3, material: blockMat, shape, linearDamping: 0.02, angularDamping: 0.06, collisionFilterGroup: 16 }); // group 16: the thrown piece
+  const real = CONFIG.throwRealShape !== false, body = new CANNON.Body({ mass: 0.3, material: blockMat, ...(real ? {} : { shape }), linearDamping: 0.02, angularDamping: 0.06, collisionFilterGroup: 16 }); // group 16: the thrown piece
+  if (real) freshShape(p).forEach(sh => body.addShape(sh.shape, sh.offset)); // (2026-12-14, Eli: its real shape, in convex chunks: the hull filled in its notches, so a corner could land on, or catch on, nothing and buzz)
   // the pieces already worked out (group 8), knocking into this one: each only once the two have come apart (they start packed together in the logo)
   world.addContactMaterial(new CANNON.ContactMaterial(blockMat, blockMat, { friction: CONFIG.knockFriction, restitution: CONFIG.knockBounce }));
   const myDelay = tries.delay || 0;
-  const obs = (tries.others || []).map(o => { const k = new CANNON.Body({ mass: 0, type: CANNON.Body.KINEMATIC, material: blockMat, shape: o.shape, collisionFilterGroup: 8, collisionFilterMask: 16 }); world.addBody(k); k.collisionResponse = false; return { k, o, lead: (myDelay - o.delay) / STEP, end: o.frames.length / 7 * REC, armed: false }; });
+  const obs = (tries.others || []).map(o => { const k = new CANNON.Body({ mass: 0, type: CANNON.Body.KINEMATIC, material: blockMat, ...(o.parts ? {} : { shape: o.shape }), collisionFilterGroup: 8, collisionFilterMask: 16 }); if (o.parts) o.parts.forEach(sh => k.addShape(sh.shape, sh.offset)); world.addBody(k); k.collisionResponse = false; return { k, o, lead: (myDelay - o.delay) / STEP, end: o.frames.length / 7 * REC, armed: false }; });
   const qa = new CANNON.Quaternion(), qb = new CANNON.Quaternion(), dq = new CANNON.Quaternion();
   const placeObs = (step) => obs.forEach(({ k, o, lead }) => { // where that piece is at this moment of its own throw, and how it's moving
     const F = o.frames, n = F.length / 7, f = Math.min(Math.max((step + lead) / REC, 0), n - 1), i = Math.floor(f), j = Math.min(i + 1, n - 1), u = f - i, dt = REC * STEP;
@@ -229,7 +230,7 @@ function simulate(p, tries) {
   const groundAt = Math.round((CONFIG.groundDelayMs || 0) / 1000 / STEP), frameAt = Math.round(0.1 / STEP);
   body.collisionFilterMask = 1 | 8 | (groundAt ? 0 : 4); // the logo's frame doesn't count yet: the block pops straight up out of its socket first (and, with a hard spin, clear of the ground)
   world.addBody(body);
-  const frames = [], presses = [], hits = [], slide = [], rolls = []; let lastRoll = -99, rolling = false; let groundOn = !groundAt; let firstHit = -1, restAt = -1, lastHit = -99, knocks = [], lastKnock = -99, sleepFrom = -1; // knocks: [frame, speed] it struck another piece; // rolls: [frame, speed] a piece tipping over one of its edges while touching the ground (not a strike). hits: [frame, x, y, speed, contact, thud] where it struck the ground. contact: 0 face, 1 edge, 2 corner (for the clatter sound); thud: 1 for the final thud onto its face. slide: how fast it's sliding along the ground (m/s), each recorded frame
+  const frames = [], presses = [], hits = [], slide = [], rolls = []; let lastRoll = -99, rolling = false, touchRun = 0, touchMax = 0, restHit = false; let groundOn = !groundAt; let firstHit = -1, restAt = -1, lastHit = -99, knocks = [], lastKnock = -99, sleepFrom = -1; // knocks: [frame, speed] it struck another piece; // rolls: [frame, speed] a piece tipping over one of its edges while touching the ground (not a strike). hits: [frame, x, y, speed, contact, thud] where it struck the ground. contact: 0 face, 1 edge, 2 corner (for the clatter sound); thud: 1 for the final thud onto its face. slide: how fast it's sliding along the ground (m/s), each recorded frame
   const vw = new CANNON.Vec3(), zUp = new CANNON.Vec3(0, 0, 1), upC = new CANNON.Vec3();
   const contactNow = () => { // how it's touching the ground: flat on a face, along an edge, or on a corner
     body.quaternion.vmult(zUp, upC); if (Math.abs(upC.z) > Math.cos(CONFIG.clatterFaceDeg * Math.PI / 180)) return 0;
@@ -264,6 +265,8 @@ function simulate(p, tries) {
     if (step % REC === 0) {
       frames.push(body.position.x, body.position.y, body.position.z, body.quaternion.x, body.quaternion.y, body.quaternion.z, body.quaternion.w);
       const pr = [];
+      if (world.contacts.some(eq => (eq.bi === body || eq.bj === body) && eq.enabled && (eq.bi.collisionFilterGroup === 8 || eq.bj.collisionFilterGroup === 8))) touchMax = Math.max(touchMax, ++touchRun); else touchRun = 0;
+      for (const eq of world.contacts) { if (!eq.enabled || (eq.bi !== body && eq.bj !== body)) continue; const o = eq.bi === body ? eq.bj : eq.bi; if (o.collisionFilterGroup === 8 && o.collisionResponse && Math.hypot(o.velocity.x, o.velocity.y, o.velocity.z) + Math.hypot(o.angularVelocity.x, o.angularVelocity.y) * 0.1 < (CONFIG.knockRestingSpeed ?? 0.25)) restHit = true; } // touched a piece lying still: that piece can't react (each throw is worked out one piece at a time), so it would look like it glitches through //how long it stays against another piece
       for (const eq of world.contacts) {
         const me = eq.bi === body ? 'i' : eq.bj === body ? 'j' : null; if (!me || !eq.enabled) continue;
         const other = me === 'i' ? eq.bj : eq.bi, r = me === 'i' ? eq.ri : eq.rj, hit = Math.abs(eq.getImpactVelocityAlongNormal());
@@ -294,7 +297,7 @@ function simulate(p, tries) {
   }
   const up = body.quaternion.vmult(new CANNON.Vec3(0, 0, 1)), ax = body.quaternion.vmult(new CANNON.Vec3(1, 0, 0));
   const end = toLogo(body.position.x * S, -body.position.y * S);
-  return { frames, presses, hits, slide, rolls, knocks, shape, delay: myDelay, firstHit, restAt, thud: thud < 0 ? -1 : Math.floor(thud / REC), flat: up.z > 0.995, end, yaw: Math.atan2(ax.y, ax.x), travel: Math.hypot(end.x - p.slot.x, end.y - p.slot.y) };
+  return { frames, presses, hits, slide, rolls, knocks, shape, parts: real ? freshShape(p) : null, touchMax, restHit, delay: myDelay, firstHit, restAt, thud: thud < 0 ? -1 : Math.floor(thud / REC), flat: up.z > 0.995, end, yaw: Math.atan2(ax.y, ax.x), travel: Math.hypot(end.x - p.slot.x, end.y - p.slot.y) };
 }
 // the piece (center s, turned ang clockwise) clear of the logo and its frame: none of it inside, the logo not under it
 function offLogo(p, s, ang) {
@@ -320,6 +323,8 @@ function okSpot(p, r, others) {
   const turn = Math.abs(Math.atan2(Math.sin(r.yaw), Math.cos(r.yaw))); if (turn < CONFIG.minStartAngleDeg * Math.PI / 180) return no('turned too little'); // so it has a good way to turn back
   if (Math.hypot(r.end.x - p.slot.x, r.end.y - p.slot.y) < CONFIG.minSlotDistInRadii) return no('too near its slot');
   if (others.some(o => Math.hypot(r.end.x - o.end.x, r.end.y - o.end.y) < p.bound + o.bound + gap)) return no('on another piece');
+  if (r.touchMax > (CONFIG.knockMaxTouchFrames ?? 10)) return no('leaning on another piece');
+  if (r.restHit) return no('hit a piece lying still'); // (2026-12-14, Eli: a quick knock is fine; staying against another piece is where the buzzing came from)
   return true;
 }
 const sizeKey = () => [W, H, R].join('x');
@@ -335,7 +340,7 @@ function* planSteps() {
       const r = simulate(p, { vh, delay, others: placed });
       yield (pi + (k + 1) / CONFIG.phys3dTries) / pieces.length;
       if (okSpot(p, r, placed)) { best = r; break; }
-      if (r.flat && r.restAt >= 0 && (!firstFlat || Math.abs(Math.sin(r.yaw / 2)) > Math.abs(Math.sin(firstFlat.yaw / 2)))) { const q = toScreen(r.end), e = edge(); if ((CONFIG.screenWall ? (q.x > e && q.x < W - e && q.y > e && q.y < H - e) : onScreen(p, q, -r.yaw)) && offLogo(p, q, -r.yaw)) firstFlat = r; } // fallback: the most-turned one that's flat, on screen and off the logo
+      if (r.flat && r.restAt >= 0 && !(r.touchMax > (CONFIG.knockMaxTouchFrames ?? 10)) && !r.restHit && (!firstFlat || Math.abs(Math.sin(r.yaw / 2)) > Math.abs(Math.sin(firstFlat.yaw / 2)))) { const q = toScreen(r.end), e = edge(); if ((CONFIG.screenWall ? (q.x > e && q.x < W - e && q.y > e && q.y < H - e) : onScreen(p, q, -r.yaw)) && offLogo(p, q, -r.yaw)) firstFlat = r; } // fallback: the most-turned one that's flat, on screen and off the logo
       if (r.restAt >= 0 && !CONFIG.edgeBounce) vh *= Math.min( // (bouncing off the edges: always full power)
         Math.max(want / Math.max(r.travel, 0.2), 0.7), 1.4);
     }
@@ -709,10 +714,11 @@ function dropShape(q) { // the block's real shape for the physics, as a few conv
   const pts = outlinePoints(q, CONFIG.physArcStep).map(o => ({ x: o.x / S, y: -o.y / S })).filter((v, i, A) => { const o = A[(i - 1 + A.length) % A.length]; return Math.hypot(v.x - o.x, v.y - o.y) > 1e-4; });
   const area = pts.reduce((t, a, i) => { const b = pts[(i + 1) % pts.length]; return t + a.x * b.y - b.x * a.y; }, 0); if (area < 0) pts.reverse(); // counter-clockwise
   // (the cracks' rough edges smoothed a touch: far fewer chunks)
-  const shapes = convexParts(simplifyLoop(pts, CONFIG.physSimplifyPx / S)).map(part => prism(part, -Tm / 2, Tm / 2));
+  q._dropParts = convexParts(simplifyLoop(pts, CONFIG.physSimplifyPx / S)); const shapes = q._dropParts.map(part => prism(part, -Tm / 2, Tm / 2));
 
   q._dropShapeS = S; return (q._dropShape = shapes);
 }
+function freshShape(q) { dropShape(q); const { Tm } = units(); return q._dropParts.map(part => prism(part, -Tm / 2, Tm / 2)); } // new shapes for each body, built from the same chunks (2026-12-14)
 function simplifyLoop(P, tol) { // fewer points, staying within tol of the outline (Douglas–Peucker, on a closed loop)
   const dp = (a, b) => { // indices a..b along the loop
     let best = -1, bd = tol; const A = P[a], B = P[b % P.length];
@@ -758,7 +764,7 @@ function stackWorld() { // the ground, the screen edges and block materials, for
   world.allowSleep = true; world.solver.iterations = 20;
   const gm = new CANNON.Material('ground'), bm = new CANNON.Material('block');
   world.addContactMaterial(new CANNON.ContactMaterial(gm, bm, { friction: CONFIG.stackFriction, restitution: CONFIG.stackBounce }));
-  world.addContactMaterial(new CANNON.ContactMaterial(bm, bm, { friction: CONFIG.stackFriction, restitution: CONFIG.stackBounce }));
+  world.addContactMaterial(new CANNON.ContactMaterial(bm, bm, { friction: CONFIG.stackFriction, restitution: CONFIG.stackBounce, contactEquationStiffness: CONFIG.stackStiffness ?? 1e7, contactEquationRelaxation: CONFIG.stackRelax ?? 3 })); // (piece on piece: a touch softer, so a corner resting on another doesn't buzz. 2026-12-14, Eli)
   // the ground with the logo sunk into it (2026-12-04, Eli: "treat eh depression of the lgo like real landscape"): the pocket's floor one block down,
   // the ground round it and the circle in the middle solid up to ground level. (Pieces in their slots are added as blocks: flush, like flat ground)
   const dep = pocketD(units().T) / S, gp = new CANNON.Body({ mass: 0, material: gm, shape: new CANNON.Plane() }); gp.position.z = -dep; world.addBody(gp);
@@ -909,7 +915,7 @@ function liveStep() {
         if (!window.fallOutSound) window.clatterHit?.(k === 0 ? 1 : k, Math.max(hit, CONFIG.stackClatterMinSpeed), 0, CONFIG.pullOutClatterGain * (0.75 + 0.25 * Math.min(hit / CONFIG.stackClatterFullSpeed, 1)));
         continue;
       }
-      const kind = thud ? 0 : contactKind(d.body, bodyVerts(d.body)), g = d.loud ? 1 : stackGain(hit) * boost; d.loud = false;
+      const kind = thud ? 0 : contactKind(d.body, bodyVerts(d.body)), g = (d.loud ? 1 : stackGain(hit) * boost) * (touchesBlock(live.world.contacts, d.body, live.bm) ? 10 ** ((CONFIG.pieceOnPieceDb ?? 0) / 20) : 1); d.loud = false; // (on another piece: louder. 2026-12-14, Eli)
       landSound(kind, Math.max(hit, CONFIG.stackClatterMinSpeed), g);
     }
   }
@@ -944,7 +950,7 @@ function dropSim(p) {
     const o = new CANNON.Body({ mass: 0, material: bm }); dropShape(q).forEach(sh => o.addShape(sh.shape, sh.offset)); pose(blocks[q.id].full, o); world.addBody(o);
   });
   const body = new CANNON.Body({ mass: 0.3, material: bm, linearDamping: 0.05, angularDamping: 0.1 }); dropShape(p).forEach(sh => body.addShape(sh.shape, sh.offset));
-  body.allowSleep = true; body.sleepSpeedLimit = 0.05; body.sleepTimeLimit = 0.25;
+  body.allowSleep = true; body.sleepSpeedLimit = CONFIG.dropSleepSpeed ?? 0.05; body.sleepTimeLimit = CONFIG.dropSleepTime ?? 0.25;
   // where it was let go, level (the lean it had while dragged could bury a corner in the block below: the push-out flipped it), and above any block under it
   const m = blocks[p.id].full, ax = new THREE.Vector3(1, 0, 0).applyQuaternion(m.quaternion), { T } = units(); let z = m.position.z;
   pieces.forEach(q => { const o = blocks[q.id]; if (q === p || drag?.piece === q || !o) return; const om = o.full;
@@ -971,8 +977,14 @@ function dropSim(p) {
       if (touching && (fi - lastAir >= airF || !landedOnce || flop) && fi - lastHit > 6) { hits.push([fi, Math.max(hit, CONFIG.stackClatterMinSpeed), contact()]); lastHit = fi; } // a landing or a flop (not each rattle: 2026-12-07, Eli)
       if (touching) { landedOnce = true; lastAir = fi; } // (lastAir: the last frame it was touching something, so fi - lastAir is how long it's been in the air)
       slides.push(slideOnBlocks(world.contacts, body, bm)); touch.push(touchesBlock(world.contacts, body, bm)); // sliding along another piece (the scrape); touching one at all
+      { const on = world.contacts.some(eq => eq.enabled && (eq.bi === body || eq.bj === body)), slow = body.velocity.length() + body.angularVelocity.length() * 0.1 < (CONFIG.dropSettleSpeed ?? 0.3), dmp = CONFIG.dropTouchDamping ?? 0.9; // resting on something (another piece, a ledge) and nearly still: settle it (a corner on another piece kept buzzing. 2026-12-14, Eli)
+        body.linearDamping = on && slow ? dmp : 0.05; body.angularDamping = on && slow ? dmp : 0.1; }
     }
     if (body.sleepState === CANNON.Body.SLEEPING) break;
+    if (step % REC === 0) { const fi = frames.length / 7 - 1, w = Math.round((CONFIG.dropStillMs ?? 250) / FRAME_MS), o = (fi - w) * 7; // (2026-12-14, Eli: a corner resting on another piece buzzed:
+      if (landedOnce && fi >= w) { const dp = Math.hypot(frames[o] - body.position.x, frames[o + 1] - body.position.y, frames[o + 2] - body.position.z) * S, q = body.quaternion; // the engine kept it jittering in place, never quite asleep)
+        const dot = Math.abs(frames[o + 3] * q.x + frames[o + 4] * q.y + frames[o + 5] * q.z + frames[o + 6] * q.w);
+        if (dp < (CONFIG.dropStillPx ?? 1.5) && dot > Math.cos((CONFIG.dropStillDeg ?? 1) * Math.PI / 360)) break; } } // hardly moved for a moment: it's resting where it is
   }
   frames.push(body.position.x, body.position.y, body.position.z, body.quaternion.x, body.quaternion.y, body.quaternion.z, body.quaternion.w); slides.push(0); touch.push(touch.length ? touch[touch.length - 1] : false);
   scrapeOnlyOff(slides, touch); scrapeOnlySeen(slides);
@@ -1191,6 +1203,10 @@ window.Scene3D = {
   // let go on top of the other blocks: work out its fall with real physics (2026-12-04, Eli: "if it wouldnt balance, have it tilt and fall off")
   drop(p) { if (!blocks[p.id]) return false; const { frames, hits, slides } = dropSim(p); blocks[p.id].drop = { frames, hits, slides, hit: 0, t0: performance.now() }; return true; },
   // let go while blocks ride on it: it joins their live physics (falls, and they with it) instead of its own worked-out drop. true if so
+  predictLanding(p) { // where and when a piece just let go will first touch down (the drop worked out ahead, the others held where they lie): { ms, x, y, angle } in logo units, or null (2026-12-14, Eli: the red flash and its sound right on the hit)
+    try { const { S } = units(), r = dropSim(p), h = r.hits[0]; if (!h) return null; const fi = h[0], F = r.frames, q = new CANNON.Quaternion(F[fi * 7 + 3], F[fi * 7 + 4], F[fi * 7 + 5], F[fi * 7 + 6]), ax = q.vmult(new CANNON.Vec3(1, 0, 0)), L = toLogo(F[fi * 7] * S, -F[fi * 7 + 1] * S);
+      return { ms: fi * FRAME_MS, x: L.x, y: L.y, angle: -Math.atan2(ax.y, ax.x) }; } catch (e) { return null; }
+  },
   released(p) { // let go. Into its slot: it drops in on its own (and is solid there from then on); anywhere else: it falls for real. true: falling for real
     if (p.clicked) { const bb = blocks[p.id], { T } = units(); if (bb) { bb.h = -pocketD(T); bb.vh = 0; bb.tx = bb.ty = bb.tvx = bb.tvy = 0; } } // into its slot: straight down into place the instant it's let go, no gentle fall (2026-12-06, Eli)
     if (!live || !live.held || live.held.p !== p) return false;
@@ -1284,6 +1300,7 @@ window.Scene3D = {
     liveBuild(p);
   },
   _sim: (p, vh) => simulate(p, { vh }), // for testing
+  _plan: () => { for (const k in why) delete why[k]; const r = makePlan(); return r ? { ms: Math.round(r.ms), fallbacks: r.fallbacks, why: { ...why } } : { failed: true, why: { ...why } }; }, // for testing: a fresh throw plan, and why throws were turned down
   _debug: () => ({ blocks, camera, THREE, simulate, makePlan, insetPoints, outlinePoints, live, scrapeOnlyOff, scrapeOnlySeen, dropShape: q => (q._dropShapeS = null, dropShape(q)), dropSim }),
 };
 try { build(); window.Scene3D.ok = true; prepare(); } catch (err) { console.warn('3D unavailable, using the flat pieces', err); window.Scene3D.failed = true; if (renderer) renderer.domElement.style.display = 'none'; }
