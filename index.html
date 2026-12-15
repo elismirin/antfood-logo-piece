@@ -371,6 +371,9 @@ const CONFIG = {
   physSimplifyPx: 2,          // ...and their rough crack edges smoothed to within this (px)
   physArcStep: 0.35,          // the pieces' real shapes in the drop/carry physics: the curve round the circle in steps this big (radians); fewer = faster
   dropCarry: 0.3, dropMaxSpeed: 0.5, // ...and how much of the way it was moving it keeps, up to this fast (m/s) (2026-12-04, Eli)
+  throwCarry: 0.9, throwMaxSpeed: 3.0, /* (further: was 0.6 / 1.4, 2026-12-15, Eli: "Throw further") */ throwMinSpeed: 0.05, throwTumble: 0, // let go while moving: thrown. This much of the hand's speed, easing off toward this fast (m/s), a slight forward tumble (rad/s per m/s) (2026-12-15, Eli; was dropCarry/dropMaxSpeed: 0.3, a hard 0.5)
+  throwSlowSpeed: 0.4, throwUp: 0.7, throwUpMax: 1.1, throwSpin: 1, throwSpinFullSpeed: 2.5, throwSpinCurve: 2, /* (spin and tumble grow with the throw, as its speed share to this power, full by this speed, m/s: a gentle let-go barely turns. 2026-12-15, Eli) */ /* (Antfood: gentler than ES, its bulkier pieces flipped over more: 1 in 108 test throws with these) */ // ...bouncing with the explosion's ground friction and bounce (phys3dFriction, phys3dBounce) till slower than this (m/s); a hop up of this share of its speed (up to throwUpMax m/s) and a flat spin (rad/s per m/s) (2026-12-15, Eli: "sliding like they're on ice")
+  throwFlipFrom: 2.0, throwFlipUp: 2.2, throwFlipTurns: 0.9, // thrown at least this hard (m/s, after the soft cap): a hop this fast up and a forward flip, this many turns round by the time it's down (just short of once: lands on its leading edge, tumbles on, ends right side up) (2026-12-15, Eli)
   clickOutPx: 50,             // keep dragging past this → unclicks and follows the pointer again
   clickMoveMs: 90,            // how fast it slides into its spot
   // Weight: the piece lags behind the pointer and catches up gradually
@@ -430,6 +433,7 @@ const CONFIG = {
   // Shockwave at the explosion: a ring expands from the logo and pushes the dots outward as it passes
   impactMs: 900,              // a piece striking the ground sends ripples out, like water: they start as the shape where it touches the ground and spread over this long...
   impactMinSpeed: 0.6,        // ...for hits at least this hard (m/s)
+  liveRippleMinSpeed: 0.3,   // ...and for a piece dropped or thrown by hand, landing on the ground (it falls only a short way) (2026-12-15, Eli)
   clatterFaceDeg: 10,         // the clatter sound's contact: a hit within this many degrees of flat is a Face hit...
   clatterEdgeT: 0.15,         // ...else an Edge hit when two corners come down together (within this many block-thicknesses), else a Corner hit
   rollMinSpeed: 0.5,          // a piece tipping over an edge (edge on the ground, turning) plays an Edge clatter when its far side swings at least this fast (m/s)...
@@ -1229,12 +1233,15 @@ function wrongLeadMs() { // how far ahead of the touch the "wrong" sound is star
 }
 window.pieceTouched = p => {
   if (!p.checkWrong) return; p.checkWrong = false;
-  const P = piecePts(p);
-  if (!p.clicked && (sepVec(TRAP, P) || P.some(v => inPoly(TRAP, v.x, v.y))) && slotOverlap(p) < CONFIG.fallInOverlap) {
-    if (canSlideIn(p)) p.wrongPending = true; // it may slide in by itself: wait and see (if it comes to rest outside its spot instead, the flash comes then)
-    else { p.wrongAt = performance.now(); playOneShot('wrong'); }
-  }
+  if (!wrongNow(p)) p.slideCheck = true; // fine where it touched down, but it may still slide on (thrown) onto the logo: watched till it rests (2026-12-15)
 };
+function wrongNow(p) { // over the logo, not in its own spot: the red flash and "not here" (or wait and see, if it may slide in by itself). true if so
+  const P = piecePts(p);
+  if (p.clicked || !((sepVec(TRAP, P) || P.some(v => inPoly(TRAP, v.x, v.y))) && slotOverlap(p) < CONFIG.fallInOverlap)) return false;
+  if (canSlideIn(p)) p.wrongPending = true; // it may slide in by itself: wait and see (if it comes to rest outside its spot instead, the flash comes then)
+  else { p.wrongAt = performance.now(); playOneShot('wrong'); }
+  return true;
+}
 // close enough to its own spot, turned little enough and nothing in the way: it will slide in by itself, so no "not here"
 // (2026-12-07, Eli: "if a piece is placxed in a spot such that it can slide into its place on its own, dont playt he wrong place noise and flash the piece red")
 function canSlideIn(p) {
@@ -1635,6 +1642,7 @@ function shockRings(now) { // the rings going out now: radius (px) and strength 
 }
 // impact rings: where a piece strikes the ground during the throw
 const impacts = [];
+window.rippleNow = () => performance.now() - phaseStart; // (a ripple starting now: for the live physics' hits)
 window.groundHit = (x, y, v, atEl, shape) => impacts.push({ x, y, v, start: phaseStart + atEl, ...rippleBase(shape, x, y) });
 function rippleBase(shape, x, y) { // the outline, evened out to N points round it, with which way is "out" at each
   const N = 72;
@@ -2192,6 +2200,7 @@ function draw(now) {
           setTimeout(() => { playOneShot('dropIn'); shakeScreen(CONFIG.shakeClickInPx, CONFIG.shakeClickInMs); }, CONFIG.fallInPullMs);
           return;
         }
+        if (p.slideCheck && dp.done) { p.slideCheck = false; wrongNow(p); } // (thrown: came to rest on the logo after touching down clear of it; judged at rest, as it may still slide on into its own spot. 2026-12-15, Eli)
         if (p.wrongPending && dp.done) { p.wrongPending = false; p.wrongAt = performance.now(); playOneShot('wrong'); } // came to rest without sliding in: "not here" after all
         trackVelocity(p, dt); return;
       }
@@ -2412,7 +2421,7 @@ canvas.addEventListener('pointerdown', e => {
   if (!p) return;
   const L = toLogo(pt.x, pt.y);
   drag = { piece: p, off: { x: p.pos.x - L.x, y: p.pos.y - L.y }, id: e.pointerId, lift: 0, liftMax: touchInput ? CONFIG.touchLiftPx : 0, t0: p.clicked ? null : performance.now(), pt }; // (by touch: from the moment it's pressed, the piece floats up above the finger over touchLiftMs, even if the finger stays still. 2026-12-07, Eli: "it should start moving right when you immediately click it". One sitting in its spot waits for the finger to move, so a tap doesn't lift it out)
-  p.slideOff = null; p.wrongAt = 0; p.checkWrong = false; p.wrongPending = false; p.wrongTok = null; if (use3D()) Scene3D.pickedUp?.(p); // anything leaning on the others falls again
+  p.slideOff = null; p.wrongAt = 0; p.checkWrong = false; p.wrongPending = false; p.wrongTok = null; p.slideCheck = false; if (use3D()) Scene3D.pickedUp?.(p); // anything leaning on the others falls again
   playOneShot('pickUp');
   swivelStart(p);
   layerStart(p);
