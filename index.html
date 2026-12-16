@@ -1171,7 +1171,8 @@ function unlockAudio() {
 }
 for (const ev of ['pointerdown', 'touchstart', 'touchend', 'mousedown', 'click', 'keydown'])
   document.addEventListener(ev, unlockAudio, true); // capture: before the game's own press handling
-window.addEventListener('pageshow', unlockAudio);
+// Safari keeps a page it's left in its back/forward cache (GitHub's pages may be cached; the local server's "no-store" never is) and brings it back frozen as it was, the sound engine too: sound came on before a click, or not on the click (2026-12-15, Eli, ES page in Safari: "sometimes it's starting before you click, sometimes it doesn't start once you click"). So a page brought back that way loads afresh
+window.addEventListener('pageshow', e => { if (e.persisted) { location.reload(); return; } unlockAudio(); });
 // Sounds asked for before FMOD has finished loading (a quick first click on the hosted page) wait, and play once it's ready if still recent
 AUDIO.pending = [];
 function playPending() { const now = performance.now(); for (const { key, at } of AUDIO.pending.splice(0)) if (now - at < 1500) playOneShot(key); }
