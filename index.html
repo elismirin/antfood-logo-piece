@@ -1371,8 +1371,32 @@ function distToSlot(p) { return Math.hypot(p.pos.x - p.slot.x, p.pos.y - p.slot.
 function toScreen(pt) { return { x: C.x + pt.x * R, y: C.y + pt.y * R }; }
 function toLogo(x, y) { return { x: (x - C.x) / R, y: (y - C.y) / R }; }
 
+// Quality that steps down by itself on slower computers (2026-12-17, Eli: "people with worse computers than me are saying the whole thing is laggy" ... "if you
+// can make it like 100 times faster without changing behavior"). Every frame redraws three full-screen layers (the ground, the 3D blocks with soft shadows,
+// the glow) at the screen's full sharpness: on a retina screen that's 4x the pixels of a normal one, which a weaker graphics chip can't keep up with. So the
+// page watches its own frame rate: if it's running slow for a couple of seconds it draws a little less sharp (and on the last step, with a smaller shadow
+// picture), one step at a time, until it's smooth. A computer that keeps up never changes. ?q=0..3 forces a step (for checking how each looks).
+const QUALITY_STEPS = [{ dpr: Infinity, shadow: 2048 }, { dpr: 1.5, shadow: 2048 }, { dpr: 1.25, shadow: 2048 }, { dpr: 1, shadow: 1024 }];
+let qLevel = 0, qForced = false;
+{ const q = new URLSearchParams(location.search).get('q'); if (q !== null && QUALITY_STEPS[+q]) { qLevel = +q; qForced = true; } }
+const qWatch = { gaps: [], slow: 0, lastStep: 0 };
+function qualityWatch(gap, now) { // (each frame: the time since the last one)
+  if (qForced || qLevel >= QUALITY_STEPS.length - 1 || document.hidden || !(gap > 0) || gap > 250) return; // (a long gap: the tab was away, or a one-off pause)
+  qWatch.gaps.push(gap); if (qWatch.gaps.length < 45) return;
+  const sorted = qWatch.gaps.sort((a, b) => a - b), median = sorted[sorted.length >> 1]; qWatch.gaps = [];
+  qWatch.slow = median > 22 ? qWatch.slow + 1 : 0; // (slower than ~45 frames a second)
+  if (qWatch.slow >= 2 && now - qWatch.lastStep > 2500) { qWatch.slow = 0; qWatch.lastStep = now; stepQuality(qLevel + 1); }
+}
+function stepQuality(level) {
+  const sharp = l => Math.min(window.devicePixelRatio || 1, QUALITY_STEPS[l].dpr), before = sharp(qLevel), shadowBefore = QUALITY_STEPS[qLevel].shadow;
+  qLevel = level;
+  while (qLevel < QUALITY_STEPS.length - 1 && sharp(qLevel) === before && QUALITY_STEPS[qLevel].shadow === shadowBefore) qLevel++; // (a step that changes nothing on this screen: straight on to the next)
+  window.shadowMapSize = QUALITY_STEPS[qLevel].shadow;
+  if (sharp(qLevel) !== before) resize();
+}
+window.shadowMapSize = QUALITY_STEPS[qLevel].shadow;
 function resize() {
-  dpr = window.devicePixelRatio || 1;
+  dpr = Math.min(window.devicePixelRatio || 1, QUALITY_STEPS[qLevel].dpr);
   W = window.innerWidth; H = window.innerHeight;
   canvas.width = W * dpr; canvas.height = H * dpr; topCanvas.width = W * dpr; topCanvas.height = H * dpr;
   // shown at exactly the size they're drawn at, like the 3D layer. (They were 100vw x 100vh in the CSS: on an iPhone, 100vh is the height
@@ -2129,6 +2153,7 @@ function draw(now) {
   // (the loops used to start here, just after the first click; now they start when the first piece is picked up: 2026-12-04, Eli)
   const look = LOOKS[CONFIG.look];
   const dt = Math.min(now - (lastNow || now), 100);
+  if (lastNow) qualityWatch(now - lastNow, now);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.globalAlpha = 1;
   ctx.fillStyle = look.bg; ctx.fillRect(0, 0, W, H);
   gridDraw(dt, look);
@@ -2361,6 +2386,7 @@ function draw(now) {
     debugEl.textContent = phase === 'play' || phase === 'done'
       ? pieces.map(p => `piece ${p.id + 1}: dist ${(distToSlot(p) * R).toFixed(0)}px  angle ${(p.angle * 180 / Math.PI).toFixed(0)}°  opacity ${(ruleOpacity(p) * 100).toFixed(0)}%  ${p.clicked ? 'CLICKED IN' : ''}`).join('\n')
         + `\nsound: ${AUDIO.status}  (buffer ${AUDIO.bufferSize})`
+        + `\nquality step ${qLevel} (sharpness ${dpr}, shadow ${window.shadowMapSize})`
         + `\nlook: ${CONFIG.look} (T)   curved-edge line: ${CONFIG.circleOutlines ? 'on' : 'off'} (C)`
         + `\nblack threshold ${(blackThreshold() * R).toFixed(1)}px   click in ${(scaled(CONFIG.clickInPx) * R).toFixed(1)}px   click out ${(scaled(CONFIG.clickOutPx) * R).toFixed(1)}px`
       : '';

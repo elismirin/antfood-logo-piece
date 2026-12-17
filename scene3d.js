@@ -434,7 +434,7 @@ function build() {
   light.position.set(C.x + lx / ll * k * dist, -C.y - ly / ll * k * dist, dist);
   const sc = light.shadow.camera, ext = Math.max(W, H) * 0.75;
   sc.left = -ext; sc.right = ext; sc.top = ext; sc.bottom = -ext; const Ld = Math.hypot(k * dist, dist); sc.near = Math.max(Ld - 1500, 10); sc.far = Ld + 1500; sc.updateProjectionMatrix(); // tight depth range: a small bias goes a long way
-  light.shadow.mapSize.set(2048, 2048); light.shadow.bias = -0.00012; light.shadow.normalBias = CONFIG.shadowNormalBias ?? 0.8; // normalBias: no streaks along curved walls (the circle's) // small, so a wall's shadow starts right at its base (a bigger one left a light line between them)
+  light.shadow.mapSize.set(window.shadowMapSize || 2048, window.shadowMapSize || 2048); light.shadow.bias = -0.00012; light.shadow.normalBias = CONFIG.shadowNormalBias ?? 0.8; // normalBias: no streaks along curved walls (the circle's) // small, so a wall's shadow starts right at its base (a bigger one left a light line between them)
   groundShadow.scale.set(W * 3, H * 3, 1); groundShadow.position.set(C.x, -C.y, 0);
   // clear out the old structure and blocks
   [...logoGroup.children].forEach(m => { logoGroup.remove(m); m.geometry?.dispose(); });
@@ -630,7 +630,11 @@ function footprint(p, r, i, speed, whole) { // whole: the final thud onto its fa
   }
   return out.map(o => ({ x: px + e[0] * o.u + e[4] * o.v + e[8] * ws, y: -(py + e[1] * o.u + e[5] * o.v + e[9] * ws) })); // laid down on the ground, screen px
 }
-function ensure() { if (!built || built.W !== W || built.H !== H || built.R !== R || built.dpr !== dpr) build(); }
+function ensure() {
+  if (built && built.W === W && built.H === H && built.R === R && built.dpr !== dpr) { renderer.setPixelRatio(dpr); renderer.setSize(W, H); built.dpr = dpr; } // (only the sharpness changed, from the page's own quality step-down: no rebuild, 2026-12-17)
+  if (!built || built.W !== W || built.H !== H || built.R !== R || built.dpr !== dpr) build();
+  const sm = window.shadowMapSize || 2048; if (light && light.shadow.mapSize.x !== sm) { light.shadow.mapSize.set(sm, sm); light.shadow.map?.dispose(); light.shadow.map = null; } // (a smaller shadow picture on the lowest step)
+}
 
 // ---- colors for the look ----
 // the circle's water at the end (see circleFill): a wavy surface rising from the bottom, lighter streaks under it, bubbles rising and popping at the top
